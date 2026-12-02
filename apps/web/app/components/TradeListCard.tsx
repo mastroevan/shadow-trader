@@ -61,6 +61,12 @@ export function TradeListCard({
                       {entry.brokerProvider} ({entry.executionMode || 'PAPER'})
                     </span>
                   )}
+                  {entry.brokerStatus && (
+                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+                      Order: {entry.brokerStatus.replaceAll('_', ' ')}
+                      {entry.brokerExitStatus ? ` · Exit: ${entry.brokerExitStatus.replaceAll('_', ' ')}` : ''}
+                    </span>
+                  )}
                   {entry.brokerOrderId && (
                     <span className="font-mono text-[11px] text-zinc-400">
                       ID: {entry.brokerOrderId.slice(0, 14)}
@@ -85,7 +91,7 @@ export function TradeListCard({
                     <button
                       key={outcome}
                       type="button"
-                      disabled={closingTradeId === entry.id}
+                      disabled={closingTradeId === entry.id || Boolean(entry.brokerClosing || entry.brokerExitOrderId)}
                       onClick={() => onCloseTrade(entry.id, outcome)}
                       className="inline-flex min-h-10 items-center justify-center rounded-lg border border-zinc-300 bg-white px-3 text-xs font-bold text-zinc-700 transition hover:border-emerald-500 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-emerald-500 dark:hover:text-emerald-300"
                     >

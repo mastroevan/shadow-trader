@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { tradeRiskConfig } from "./tradeRiskConfig";
-import { getMarketSnapshot, isValidMarketQuote } from "./marketSnapshot";
+import { getCandleSource, getMarketSnapshot, isValidMarketQuote } from "./marketSnapshot";
 import { createThesisRecord } from "./theses";
 import { fetchWithTimeout } from "../utils/fetchWithTimeout";
 import { generateSignals } from "../utils/signals";
@@ -15,6 +15,11 @@ import type {
 
 const AGENT_URL = process.env.AGENT_URL ?? "http://localhost:8000/analyze";
 const AGENT_TIMEOUT_MS = Number(process.env.AGENT_TIMEOUT_MS ?? 95000);
+const AGENT_INTERNAL_KEY = process.env.AGENT_INTERNAL_KEY ?? "";
+
+function agentHeaders(): Record<string, string> {
+  return AGENT_INTERNAL_KEY ? { "x-agent-key": AGENT_INTERNAL_KEY } : {};
+}
 
 export type SetupAnalysisInput = {
   symbol: string;
@@ -82,6 +87,7 @@ export type SetupAnalysisResult = {
     originalInput: string;
     analyzedAt: string;
     quoteSource: MarketQuote["source"];
+    candleSource: ReturnType<typeof getCandleSource>;
     candleCount: number;
   };
 };
@@ -217,6 +223,7 @@ export async function analyzeSetup(input: SetupAnalysisInput): Promise<SetupAnal
       originalInput,
       analyzedAt: new Date().toISOString(),
       quoteSource: quote.source,
+      candleSource: getCandleSource(instrument),
       candleCount: candles.length,
     },
   };
@@ -294,6 +301,7 @@ async function getAgentThesis(input: AgentThesisInput): Promise<{
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...agentHeaders(),
         },
         body: JSON.stringify(input.agentPayload),
       },
@@ -512,7 +520,7 @@ export function getThesisNumber(thesis: unknown, key: string): number | null {
 export async function getAgentModelRegistry() {
   const modelsUrl = AGENT_URL.replace(/\/analyze\/?$/, "/models");
   try {
-    const res = await fetchWithTimeout(modelsUrl, {}, 5000);
+    const res = await fetchWithTimeout(modelsUrl, { headers: agentHeaders() }, 5000);
     if (res.ok) {
       return await res.json();
     }
@@ -626,7 +634,7 @@ export async function compareSetups(input: {
       compareUrl,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...agentHeaders() },
         body: JSON.stringify({
           targets,
           analysis: analysisPayload,

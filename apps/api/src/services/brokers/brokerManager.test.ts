@@ -4,6 +4,7 @@ import {
   getBrokerStatus,
   selectBrokerForSymbol,
   executeBrokerTrade,
+  getBrokerConnector,
 } from "./brokerManager";
 import { AlpacaBrokerConnector } from "./alpaca";
 import { CoinbaseBrokerConnector } from "./coinbase";
@@ -146,6 +147,52 @@ describe("Broker Connectors & Manager", () => {
       assert.equal(result.order.qty, 15);
       assert.ok(result.order.orderId.length > 0);
     }
+  });
+
+  it("rejects a requested quantity above the gate's calculated size before submitting", async () => {
+    const entry = {
+      id: "mock-oversize",
+      symbol: "NVDA",
+      direction: "BULLISH",
+      suggestedAction: "ALERT",
+      confidenceScore: 0.88,
+      startPrice: 130,
+      stopLoss: 125,
+      takeProfit: 145,
+      volumeConfirmation: true,
+      trendStrength: 0.8,
+      thesis: "Test setup",
+      entryTrigger: "Move above 130",
+      invalidation: "Drop below 125",
+      watchConditions: [],
+      timeHorizon: "1W",
+      status: "Watching" as const,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const result = await executeBrokerTrade(entry, { quantity: 21 });
+    assert.ok(result && "rejected" in result);
+    assert.match(result.reasons.join(" "), /risk-sized maximum of 20 units/);
+  });
+
+  it("requires database persistence before submitting a configured broker order", async (t) => {
+    const previousUrl = process.env.DATABASE_URL;
+    delete process.env.DATABASE_URL;
+    t.after(() => { if (previousUrl === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = previousUrl; });
+    const broker = getBrokerConnector("ALPACA");
+    t.mock.method(broker, "isConfigured", () => true);
+    const submit = t.mock.method(broker, "submitOrder", async () => { throw new Error("should not submit"); });
+    const now = new Date().toISOString();
+    const entry = {
+      id: "no-db-entry", symbol: "NVDA", direction: "BULLISH", suggestedAction: "WATCH",
+      confidenceScore: 0.9, startPrice: 100, stopLoss: 95, takeProfit: 115,
+      volumeConfirmation: true, trendStrength: 0.8, thesis: "Test", entryTrigger: "Above 100",
+      invalidation: "Below 95", watchConditions: [], timeHorizon: "1W", status: "Watching" as const,
+      createdAt: now, updatedAt: now,
+    };
+    await assert.rejects(executeBrokerTrade(entry, { broker: "ALPACA", quantity: 1 }), /DATABASE_URL is required/);
+    assert.equal(submit.mock.callCount(), 0);
   });
 
   it("coinbase stays simulated in paper mode even when API keys are configured", async () => {

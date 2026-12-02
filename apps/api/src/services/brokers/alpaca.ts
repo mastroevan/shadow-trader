@@ -8,6 +8,7 @@ import type {
   BrokerPosition,
   BrokerType,
 } from "./types";
+import { normalizeBrokerOrderStatus } from "./types";
 
 export class AlpacaBrokerConnector implements BrokerConnector {
   private apiKey: string;
@@ -199,7 +200,7 @@ export class AlpacaBrokerConnector implements BrokerConnector {
       }
 
       const data = (await res.json()) as Record<string, any>;
-      const status = (data.status || "submitted").toUpperCase();
+      const filledQty = parseFloat(data.filled_qty) || 0;
 
       return {
         broker: "ALPACA",
@@ -208,8 +209,8 @@ export class AlpacaBrokerConnector implements BrokerConnector {
         symbol: data.symbol,
         side: request.side,
         qty: parseFloat(data.qty) || qty,
-        filledQty: parseFloat(data.filled_qty) || 0,
-        status: status === "FILLED" ? "FILLED" : "SUBMITTED",
+        filledQty,
+        status: normalizeBrokerOrderStatus(data.status, filledQty, qty),
         fillPrice: data.filled_avg_price ? parseFloat(data.filled_avg_price) : null,
         submittedAt: data.submitted_at || nowIso,
         filledAt: data.filled_at || null,
@@ -224,9 +225,10 @@ export class AlpacaBrokerConnector implements BrokerConnector {
     }
   }
 
-  async closePosition(symbol: string): Promise<boolean> {
+  async closePosition(symbol: string, side: "BUY" | "SELL", qty: number, referencePrice?: number): Promise<BrokerOrderResponse | null> {
     if (!this.isConfigured()) {
-      return true;
+      const now = new Date().toISOString();
+      return { broker: "ALPACA", orderId: `alpaca-exit-sim-${randomUUID()}`, symbol, side: side === "BUY" ? "SELL" : "BUY", qty, filledQty: qty, status: "FILLED", fillPrice: referencePrice ?? null, submittedAt: now, filledAt: now, executionMode: "PAPER" };
     }
 
     const cleanSymbol = symbol.replace(/[\/\-].*$/, "").toUpperCase();
@@ -239,8 +241,12 @@ export class AlpacaBrokerConnector implements BrokerConnector {
       10000
     );
 
-    // 404 means there is no open position left to flatten (e.g. the bracket stop/target already filled).
-    return res.ok || res.status === 404;
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Alpaca close position failed: ${res.status}`);
+    const data = (await res.json()) as Record<string, any>;
+    const filledQty = parseFloat(data.filled_qty) || 0;
+    const requestedQty = parseFloat(data.qty) || qty;
+    return { broker: "ALPACA", orderId: data.id, symbol: data.symbol || cleanSymbol, side: (data.side || (side === "BUY" ? "sell" : "buy")).toUpperCase(), qty: requestedQty, filledQty, status: normalizeBrokerOrderStatus(data.status, filledQty, requestedQty), fillPrice: data.filled_avg_price ? parseFloat(data.filled_avg_price) : null, submittedAt: data.submitted_at || new Date().toISOString(), filledAt: data.filled_at || null, executionMode: this.isLive ? "LIVE" : "PAPER", raw: data };
   }
 
   async getOrder(orderId: string): Promise<BrokerOrderResponse | null> {
@@ -269,13 +275,13 @@ export class AlpacaBrokerConnector implements BrokerConnector {
       const data = (await res.json()) as Record<string, any>;
       return {
         broker: "ALPACA",
-        orderId: data.id,
+        orderId: data.id || orderId,
         clientOrderId: data.client_order_id,
         symbol: data.symbol,
         side: (data.side || "BUY").toUpperCase() as "BUY" | "SELL",
         qty: parseFloat(data.qty) || 0,
         filledQty: parseFloat(data.filled_qty) || 0,
-        status: (data.status || "FILLED").toUpperCase() as any,
+        status: normalizeBrokerOrderStatus(data.status, parseFloat(data.filled_qty) || 0, parseFloat(data.qty) || 0),
         fillPrice: data.filled_avg_price ? parseFloat(data.filled_avg_price) : null,
         submittedAt: data.submitted_at || new Date().toISOString(),
         filledAt: data.filled_at || null,

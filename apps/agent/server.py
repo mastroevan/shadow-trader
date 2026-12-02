@@ -1,11 +1,12 @@
 import json
+import hmac
 import os
 from datetime import datetime
 from typing import Any, Optional
 
 import requests
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 try:
@@ -79,6 +80,14 @@ app = FastAPI(
 )
 
 
+def require_agent_key(x_agent_key: Optional[str] = Header(default=None, alias="x-agent-key")) -> None:
+    configured = os.getenv("AGENT_INTERNAL_KEY", "")
+    if not configured:
+        raise HTTPException(status_code=503, detail="Agent authentication is not configured.")
+    if not x_agent_key or not hmac.compare_digest(x_agent_key, configured):
+        raise HTTPException(status_code=401, detail="A valid agent key is required.")
+
+
 @app.get("/")
 def root():
     return {
@@ -89,7 +98,7 @@ def root():
     }
 
 
-@app.get("/models")
+@app.get("/models", dependencies=[Depends(require_agent_key)])
 def get_models():
     return {
         "providers": get_available_providers(),
@@ -108,7 +117,7 @@ def health_check():
     }
 
 
-@app.post("/analyze")
+@app.post("/analyze", dependencies=[Depends(require_agent_key)])
 def analyze_trade(request: AnalyzeRequest):
     try:
         provider, selected_model, mode = resolve_provider_and_model(
@@ -156,7 +165,7 @@ def analyze_trade(request: AnalyzeRequest):
         )
 
 
-@app.post("/analyze/compare")
+@app.post("/analyze/compare", dependencies=[Depends(require_agent_key)])
 def compare_models(request: CompareRequest):
     targets = request.targets or [
         CompareTarget(provider="openai", model="gpt-4o-mini"),

@@ -10,6 +10,17 @@ export type BrokerOrderStatus =
   | "CANCELED"
   | "REJECTED";
 
+export type BrokerLifecycleStatus = "SUBMITTED" | "PARTIALLY_FILLED" | "FILLED" | "CANCELED" | "CLOSED";
+
+export function normalizeBrokerOrderStatus(status: unknown, filledQty: number, requestedQty: number): BrokerOrderStatus {
+  if (requestedQty > 0 && filledQty >= requestedQty) return "FILLED";
+  if (filledQty > 0) return "PARTIALLY_FILLED";
+  const normalized = String(status ?? "").toUpperCase();
+  if (["CANCELED", "CANCELLED", "EXPIRED", "DONE_FOR_DAY"].includes(normalized)) return "CANCELED";
+  if (["REJECTED", "FAILED"].includes(normalized)) return "REJECTED";
+  return "SUBMITTED";
+}
+
 export type BrokerOrderSide = "BUY" | "SELL";
 
 export type BrokerOrderType = "MARKET" | "LIMIT" | "BRACKET";
@@ -72,5 +83,5 @@ export interface BrokerConnector {
   submitOrder(request: BrokerOrderRequest): Promise<BrokerOrderResponse>;
   getOrder(orderId: string): Promise<BrokerOrderResponse | null>;
   cancelOrder(orderId: string): Promise<boolean>;
-  closePosition(symbol: string, side: BrokerOrderSide, qty: number): Promise<boolean>;
+  closePosition(symbol: string, side: BrokerOrderSide, qty: number, referencePrice?: number): Promise<BrokerOrderResponse | null>;
 }

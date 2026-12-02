@@ -1,4 +1,5 @@
 import { fetchWithTimeout } from "../../utils/fetchWithTimeout";
+import { getFinnhubCryptoNews } from "../finnhub";
 import type { Instrument, MarketCandle, MarketNewsItem, MarketQuote, TechnicalIndicators, Timeframe } from "../../types/market";
 
 type CoinbaseTickerResponse = {
@@ -71,8 +72,9 @@ export async function getCryptoQuote(instrument: Instrument): Promise<MarketQuot
   };
 }
 
-export async function getCryptoNews(_instrument: Instrument): Promise<MarketNewsItem[]> {
-  return [];
+export async function getCryptoNews(instrument: Instrument): Promise<MarketNewsItem[]> {
+  if (!instrument.baseAsset) return [];
+  return getFinnhubCryptoNews(instrument.baseAsset);
 }
 
 export async function getCryptoTechnicalIndicators(

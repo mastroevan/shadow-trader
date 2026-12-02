@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { BrokerLifecycleStatus, BrokerType } from "./brokers/types";
 import { getDb } from "./db";
 import {
   normalizeTimeHorizon,
@@ -80,11 +81,27 @@ export type TradeEntry = WatchlistEntry & {
   stopLossHit: boolean;
   stopLossHitAt?: string;
   notes: string;
+  brokerProvider?: BrokerType;
+  brokerOrderId?: string;
+  brokerStatus?: BrokerLifecycleStatus;
+  brokerRequestedQty?: number;
+  brokerFilledQty?: number;
+  brokerEntryOrderCanceled?: boolean;
+  brokerFillPrice?: number | null;
+  brokerFilledAt?: string | null;
+  brokerExitOrderId?: string;
+  brokerExitStatus?: BrokerLifecycleStatus;
+  brokerExitFilledQty?: number;
+  brokerExitFillPrice?: number | null;
+  brokerCloseOutcome?: "Win" | "Loss";
+  brokerCloseNotes?: string;
+  brokerClosing?: boolean;
+  executionMode?: "PAPER" | "LIVE";
 };
 
 export type LedgerEntry = WatchlistEntry & {
   ledgerId: string;
-  recordType: "Invalidated Setup" | "Expired Setup" | "Closed Trade";
+  recordType: "Invalidated Setup" | "Expired Setup" | "Closed Trade" | "Canceled Order";
   dateInvalidated?: string;
   invalidationReason?: string;
   expirationDate?: string;
@@ -106,6 +123,9 @@ export type LedgerEntry = WatchlistEntry & {
   stopLossHit?: boolean;
   timeInTrade?: string;
   notes?: string;
+  brokerStatus?: BrokerLifecycleStatus;
+  brokerExitOrderId?: string;
+  brokerExitFillPrice?: number | null;
 };
 
 const KIND_WATCHLIST = "WATCHLIST";
@@ -145,14 +165,17 @@ export async function listTradeEntries(): Promise<TradeEntry[]> {
   const rows = await db.tradeLifecycleEntry.findMany({
     where: {
       kind: KIND_PAPER_TRADE,
-      status: "Triggered",
+      status: { in: ["Triggered", "Closing"] },
     },
     orderBy: {
       updatedAt: "desc",
     },
   });
 
-  return rows.map((row) => normalizeTradeEntry(parsePayload<TradeEntry>(row.payloadJson)));
+  return rows.map((row) => ({
+    ...normalizeTradeEntry(parsePayload<TradeEntry>(row.payloadJson)),
+    brokerClosing: row.status === "Closing",
+  }));
 }
 
 export async function listLedgerEntries(): Promise<LedgerEntry[]> {
@@ -445,14 +468,13 @@ export async function openPaperTradeEntry(
   const previousEntry = storedEntry;
   const trade = buildTradeEntry(previousEntry, input);
 
-  await db.$transaction([
-    db.tradeLifecycleEntry.delete({
-      where: { id },
-    }),
-    db.tradeLifecycleEntry.create({
-      data: lifecycleRowInput(KIND_PAPER_TRADE, trade),
-    }),
-  ]);
+  await db.$transaction(async (tx) => {
+    const removed = await tx.tradeLifecycleEntry.deleteMany({
+      where: { id, kind: KIND_WATCHLIST, updatedAt: row.updatedAt },
+    });
+    if (removed.count !== 1) throw new Error("Watchlist entry changed during paper trade transition.");
+    await tx.tradeLifecycleEntry.create({ data: lifecycleRowInput(KIND_PAPER_TRADE, trade) });
+  });
 
   return { entry: trade, previousEntry };
 }
@@ -621,7 +643,7 @@ export async function updatePaperTradeEntry(
     where: { id },
   });
 
-  if (!row || row.kind !== KIND_PAPER_TRADE) return null;
+  if (!row || row.kind !== KIND_PAPER_TRADE || row.status === "Closing") return null;
 
   const current = normalizeTradeEntry(parsePayload<TradeEntry>(row.payloadJson));
   const nextPrice = input.currentPrice ?? current.currentPrice ?? current.entryPrice;
@@ -638,10 +660,11 @@ export async function updatePaperTradeEntry(
     updatedAt: now,
   });
 
-  await db.tradeLifecycleEntry.update({
-    where: { id },
+  const changed = await db.tradeLifecycleEntry.updateMany({
+    where: { id, kind: KIND_PAPER_TRADE, status: "Triggered", updatedAt: row.updatedAt },
     data: lifecycleRowUpdate(KIND_PAPER_TRADE, nextTrade),
   });
+  if (changed.count !== 1) return null;
 
   return nextTrade;
 }
@@ -659,6 +682,9 @@ export async function closeTradeEntry(
   if (!row || row.kind !== KIND_PAPER_TRADE) return null;
 
   const trade = normalizeTradeEntry(parsePayload<TradeEntry>(row.payloadJson));
+  if (trade.brokerOrderId && trade.brokerStatus !== "CLOSED") {
+    throw new Error("Broker exit must be confirmed before moving the trade to the ledger.");
+  }
   const exitPrice = input.exitPrice ?? trade.currentPrice ?? null;
   const profit = calculatePaperTradeProfit(trade, exitPrice);
   const closedAt = new Date().toISOString();
@@ -681,15 +707,45 @@ export async function closeTradeEntry(
     updatedAt: closedAt,
   };
 
-  await db.$transaction([
-    db.tradeLifecycleEntry.delete({
-      where: { id },
-    }),
-    db.tradeLifecycleEntry.create({
-      data: lifecycleRowInput(KIND_LEDGER, ledgerEntry),
-    }),
-  ]);
+  await db.$transaction(async (tx) => {
+    const removed = await tx.tradeLifecycleEntry.deleteMany({
+      where: { id, kind: KIND_PAPER_TRADE, updatedAt: row.updatedAt },
+    });
+    if (removed.count !== 1) throw new Error("Trade changed during ledger transition.");
+    await tx.tradeLifecycleEntry.create({ data: lifecycleRowInput(KIND_LEDGER, ledgerEntry) });
+  });
 
+  return ledgerEntry;
+}
+
+export async function cancelUnfilledBrokerOrder(id: string): Promise<LedgerEntry | null> {
+  const db = await getDb();
+  const row = await db.tradeLifecycleEntry.findUnique({ where: { id } });
+  if (!row || row.kind !== KIND_PAPER_TRADE) return null;
+  const trade = normalizeTradeEntry(parsePayload<TradeEntry>(row.payloadJson));
+  if (trade.brokerStatus !== "CANCELED" || (trade.brokerFilledQty ?? 0) > 0) {
+    throw new Error("Only a confirmed unfilled canceled order can be archived.");
+  }
+  const now = new Date().toISOString();
+  const ledgerEntry: LedgerEntry = {
+    ...trade,
+    ledgerId: randomUUID(),
+    recordType: "Canceled Order",
+    exitDate: now,
+    closedAt: now,
+    exitPrice: null,
+    profitLoss: null,
+    pnl: null,
+    profitLossPercent: null,
+    updatedAt: now,
+  };
+  await db.$transaction(async (tx) => {
+    const removed = await tx.tradeLifecycleEntry.deleteMany({
+      where: { id, kind: KIND_PAPER_TRADE, updatedAt: row.updatedAt },
+    });
+    if (removed.count !== 1) throw new Error("Order changed during cancellation transition.");
+    await tx.tradeLifecycleEntry.create({ data: lifecycleRowInput(KIND_LEDGER, ledgerEntry) });
+  });
   return ledgerEntry;
 }
 

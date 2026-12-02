@@ -1,3 +1,4 @@
+import { asyncHandler } from "../middleware/asyncHandler";
 import { Router } from "express";
 import {
   getThesisRecord,
@@ -13,7 +14,7 @@ const VALID_OUTCOME_STATUSES = new Set<ThesisStatus>([
   "EXPIRED",
 ]);
 
-router.get("/theses", async (_req, res) => {
+router.get("/theses", asyncHandler(async (_req, res) => {
   const records = await listThesisRecords();
 
   return res.json({
@@ -31,9 +32,9 @@ router.get("/theses", async (_req, res) => {
       outcome: record.outcome,
     })),
   });
-});
+}));
 
-router.get("/theses/:id", async (req, res) => {
+router.get("/theses/:id", asyncHandler(async (req, res) => {
   const record = await getThesisRecord(req.params.id);
 
   if (!record) {
@@ -44,9 +45,9 @@ router.get("/theses/:id", async (req, res) => {
   }
 
   return res.json({ record });
-});
+}));
 
-router.patch("/theses/:id/outcome", async (req, res) => {
+router.patch("/theses/:id/outcome", asyncHandler(async (req, res) => {
   const status = String(req.body.status ?? "").toUpperCase() as ThesisStatus;
 
   if (!VALID_OUTCOME_STATUSES.has(status)) {
@@ -75,6 +76,6 @@ router.patch("/theses/:id/outcome", async (req, res) => {
   }
 
   return res.json({ record });
-});
+}));
 
 export default router;

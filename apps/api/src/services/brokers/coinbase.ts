@@ -8,6 +8,7 @@ import type {
   BrokerPosition,
   BrokerType,
 } from "./types";
+import { normalizeBrokerOrderStatus } from "./types";
 
 export class CoinbaseBrokerConnector implements BrokerConnector {
   private apiKey: string;
@@ -194,7 +195,11 @@ export class CoinbaseBrokerConnector implements BrokerConnector {
       }
 
       const data = (await res.json()) as Record<string, any>;
-      const orderId = data.order_id || data.success_response?.order_id || clientOrderId;
+      if (data.success === false || data.failure_response) {
+        throw new Error(`Coinbase order rejected: ${JSON.stringify(data.failure_response ?? data)}`);
+      }
+      const orderId = data.order_id || data.success_response?.order_id;
+      if (!orderId) throw new Error("Coinbase did not return an order ID.");
 
       return {
         broker: "COINBASE",
@@ -203,11 +208,11 @@ export class CoinbaseBrokerConnector implements BrokerConnector {
         symbol: productId,
         side,
         qty,
-        filledQty: qty,
-        status: "FILLED",
-        fillPrice: request.limitPrice || null,
+        filledQty: 0,
+        status: "SUBMITTED",
+        fillPrice: null,
         submittedAt: nowIso,
-        filledAt: nowIso,
+        filledAt: null,
         executionMode: this.isLive ? "LIVE" : "PAPER",
         raw: data,
       };
@@ -219,9 +224,10 @@ export class CoinbaseBrokerConnector implements BrokerConnector {
     }
   }
 
-  async closePosition(symbol: string, side: "BUY" | "SELL", qty: number): Promise<boolean> {
+  async closePosition(symbol: string, side: "BUY" | "SELL", qty: number, referencePrice?: number): Promise<BrokerOrderResponse | null> {
     if (this.isSimulated()) {
-      return true;
+      const now = new Date().toISOString();
+      return { broker: "COINBASE", orderId: `coinbase-exit-sim-${randomUUID()}`, symbol: this.normalizeProductId(symbol), side: side === "BUY" ? "SELL" : "BUY", qty, filledQty: qty, status: "FILLED", fillPrice: referencePrice ?? null, submittedAt: now, filledAt: now, executionMode: "PAPER" };
     }
 
     // Spot crypto has no position object to flatten; close with an offsetting market order.
@@ -232,7 +238,7 @@ export class CoinbaseBrokerConnector implements BrokerConnector {
       type: "MARKET",
       executionMode: "LIVE",
     });
-    return order.status !== "REJECTED" && order.status !== "CANCELED";
+    return order;
   }
 
   private isSimulated(): boolean {
@@ -269,9 +275,9 @@ export class CoinbaseBrokerConnector implements BrokerConnector {
         orderId: order.order_id || orderId,
         symbol: order.product_id || "CRYPTO",
         side: (order.side || "BUY").toUpperCase() as "BUY" | "SELL",
-        qty: parseFloat(order.order_configuration?.market_market_ioc?.base_size || "0"),
+        qty: parseFloat(order.order_configuration?.market_market_ioc?.base_size || order.filled_size || "0"),
         filledQty: parseFloat(order.filled_size || "0"),
-        status: (order.status || "FILLED").toUpperCase() as any,
+        status: normalizeBrokerOrderStatus(order.status, parseFloat(order.filled_size || "0"), parseFloat(order.order_configuration?.market_market_ioc?.base_size || order.filled_size || "0")),
         fillPrice: order.average_filled_price ? parseFloat(order.average_filled_price) : null,
         submittedAt: order.created_time || new Date().toISOString(),
         filledAt: order.last_fill_time || null,

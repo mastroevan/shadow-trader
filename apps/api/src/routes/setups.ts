@@ -1,5 +1,6 @@
+import { asyncHandler } from "../middleware/asyncHandler";
 import { Router } from "express";
-import { getMarketSnapshot, isValidMarketQuote } from "../services/marketSnapshot";
+import { getCandleSource, getMarketSnapshot, isValidMarketQuote } from "../services/marketSnapshot";
 import {
   analyzeSetup,
   compareSetups,
@@ -11,7 +12,7 @@ import { runBacktest } from "../services/backtesting";
 
 const router = Router();
 
-router.post("/market/snapshot", async (req, res) => {
+router.post("/market/snapshot", asyncHandler(async (req, res) => {
   try {
     const originalInput = String(req.body.symbol ?? "").trim();
 
@@ -50,6 +51,7 @@ router.post("/market/snapshot", async (req, res) => {
         originalInput,
         refreshedAt: new Date().toISOString(),
         quoteSource: snapshot.quote.source,
+        candleSource: getCandleSource(instrument),
         candleCount: snapshot.candles.length,
       },
     });
@@ -64,9 +66,9 @@ router.post("/market/snapshot", async (req, res) => {
           : "Unknown market snapshot route error",
     });
   }
-});
+}));
 
-router.get("/market/stream", async (req, res) => {
+router.get("/market/stream", asyncHandler(async (req, res) => {
   const originalInput = String(req.query.symbol ?? "").trim();
 
   if (!originalInput) {
@@ -119,6 +121,7 @@ router.get("/market/stream", async (req, res) => {
             originalInput,
             refreshedAt: new Date().toISOString(),
             quoteSource: snapshot.quote.source,
+            candleSource: getCandleSource(instrument),
             candleCount: snapshot.candles.length,
           },
         });
@@ -146,9 +149,9 @@ router.get("/market/stream", async (req, res) => {
     clearInterval(updateInterval);
     clearInterval(heartbeatInterval);
   });
-});
+}));
 
-router.get("/agent/models", async (_req, res) => {
+router.get("/agent/models", asyncHandler(async (_req, res) => {
   try {
     const registry = await getAgentModelRegistry();
     return res.json(registry);
@@ -159,9 +162,9 @@ router.get("/agent/models", async (_req, res) => {
       message: error instanceof Error ? error.message : "Failed to fetch model registry",
     });
   }
-});
+}));
 
-router.post("/setups/analyze", async (req, res) => {
+router.post("/setups/analyze", asyncHandler(async (req, res) => {
   try {
     const analysis = await analyzeSetup({
       symbol: String(req.body.symbol ?? ""),
@@ -188,9 +191,9 @@ router.post("/setups/analyze", async (req, res) => {
           : "Unknown setup analyze route error",
     });
   }
-});
+}));
 
-router.post("/setups/compare", async (req, res) => {
+router.post("/setups/compare", asyncHandler(async (req, res) => {
   try {
     const symbol = String(req.body.symbol ?? "").trim();
     if (!symbol) {
@@ -220,9 +223,9 @@ router.post("/setups/compare", async (req, res) => {
       message: error instanceof Error ? error.message : "Failed to compare setup models",
     });
   }
-});
+}));
 
-router.post("/backtest/run", async (req, res) => {
+router.post("/backtest/run", asyncHandler(async (req, res) => {
   try {
     const symbol = String(req.body.symbol ?? "").trim();
     if (!symbol) {
@@ -250,6 +253,6 @@ router.post("/backtest/run", async (req, res) => {
       message: error instanceof Error ? error.message : "Unknown backtest error",
     });
   }
-});
+}));
 
 export default router;

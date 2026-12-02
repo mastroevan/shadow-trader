@@ -1,7 +1,7 @@
+import { asyncHandler } from "../middleware/asyncHandler";
 import { Router } from "express";
 import {
   clearLedgerEntries,
-  closeTradeEntry,
   deleteLedgerEntry,
   deleteWatchlistEntry,
   evaluateWatchlistRiskGate,
@@ -14,6 +14,7 @@ import {
   updatePaperTradeEntry,
   upsertWatchlistEntry,
 } from "../services/watchlist";
+import { closeBrokerTrade } from "../services/brokers/brokerManager";
 import {
   normalizeTimeHorizon,
   normalizeWatchlistStatus,
@@ -23,25 +24,25 @@ import {
 
 const router = Router();
 
-router.get("/watchlist", async (_req, res) => {
+router.get("/watchlist", asyncHandler(async (_req, res) => {
   const entries = await listWatchlistEntries();
 
   return res.json({ entries });
-});
+}));
 
-router.get("/trade-list", async (_req, res) => {
+router.get("/trade-list", asyncHandler(async (_req, res) => {
   const entries = await listTradeEntries();
 
   return res.json({ entries });
-});
+}));
 
-router.get("/trust-ledger", async (_req, res) => {
+router.get("/trust-ledger", asyncHandler(async (_req, res) => {
   const entries = await listLedgerEntries();
 
   return res.json({ entries });
-});
+}));
 
-router.post("/watchlist", async (req, res) => {
+router.post("/watchlist", asyncHandler(async (req, res) => {
   const symbol = String(req.body.symbol ?? "").trim().toUpperCase();
 
   if (!symbol) {
@@ -102,9 +103,9 @@ router.post("/watchlist", async (req, res) => {
   });
 
   return res.status(created ? 201 : 200).json({ entry });
-});
+}));
 
-router.patch("/watchlist/:id/status", async (req, res) => {
+router.patch("/watchlist/:id/status", asyncHandler(async (req, res) => {
   const nextStatus = normalizeWatchlistStatus(req.body.status);
   if (
     !isWatchlistStatus(req.body.status) ||
@@ -135,9 +136,9 @@ router.patch("/watchlist/:id/status", async (req, res) => {
   }
 
   return res.json({ entry: move.entry });
-});
+}));
 
-router.post("/watchlist/:id/paper-trade", async (req, res) => {
+router.post("/watchlist/:id/paper-trade", asyncHandler(async (req, res) => {
   const move = await openPaperTradeEntry(req.params.id, {
     entryPrice: parseNullableNumber(req.body.entryPrice),
     quantity: parseNullableNumber(req.body.quantity),
@@ -164,9 +165,9 @@ router.post("/watchlist/:id/paper-trade", async (req, res) => {
   }
 
   return res.status(201).json({ entry: move.entry });
-});
+}));
 
-router.post("/watchlist/:id/evaluate-gate", async (req, res) => {
+router.post("/watchlist/:id/evaluate-gate", asyncHandler(async (req, res) => {
   const result = await evaluateWatchlistRiskGate(req.params.id);
 
   if (!result) {
@@ -177,9 +178,9 @@ router.post("/watchlist/:id/evaluate-gate", async (req, res) => {
   }
 
   return res.json(result);
-});
+}));
 
-router.post("/watchlist/:id/skip-confirmation", async (req, res) => {
+router.post("/watchlist/:id/skip-confirmation", asyncHandler(async (req, res) => {
   const entry = await skipPendingWatchlistConfirmation(req.params.id);
 
   if (!entry) {
@@ -190,9 +191,9 @@ router.post("/watchlist/:id/skip-confirmation", async (req, res) => {
   }
 
   return res.json({ entry });
-});
+}));
 
-router.patch("/paper-trades/:id", async (req, res) => {
+router.patch("/paper-trades/:id", asyncHandler(async (req, res) => {
   const entry = await updatePaperTradeEntry(req.params.id, {
     currentPrice: parseNullableNumber(req.body.currentPrice),
     stopLoss: parseNullableNumber(req.body.stopLoss),
@@ -208,9 +209,9 @@ router.patch("/paper-trades/:id", async (req, res) => {
   }
 
   return res.json({ entry });
-});
+}));
 
-router.patch("/trade-list/:id/close", async (req, res) => {
+router.patch("/trade-list/:id/close", asyncHandler(async (req, res) => {
   const outcome = String(req.body.outcome ?? "");
 
   if (outcome !== "Win" && outcome !== "Loss") {
@@ -220,7 +221,7 @@ router.patch("/trade-list/:id/close", async (req, res) => {
     });
   }
 
-  const entry = await closeTradeEntry(req.params.id, outcome, {
+  const entry = await closeBrokerTrade(req.params.id, outcome, {
     exitPrice: parseNullableNumber(req.body.exitPrice),
     notes: typeof req.body.notes === "string" ? req.body.notes : undefined,
   });
@@ -232,10 +233,11 @@ router.patch("/trade-list/:id/close", async (req, res) => {
     });
   }
 
+  if (!("recordType" in entry)) return res.status(202).json({ entry, pending: true });
   return res.json({ entry });
-});
+}));
 
-router.delete("/watchlist/:id", async (req, res) => {
+router.delete("/watchlist/:id", asyncHandler(async (req, res) => {
   const deleted = await deleteWatchlistEntry(req.params.id);
 
   if (!deleted) {
@@ -246,9 +248,9 @@ router.delete("/watchlist/:id", async (req, res) => {
   }
 
   return res.status(204).send();
-});
+}));
 
-router.delete("/trust-ledger/:id", async (req, res) => {
+router.delete("/trust-ledger/:id", asyncHandler(async (req, res) => {
   const deleted = await deleteLedgerEntry(req.params.id);
 
   if (!deleted) {
@@ -259,12 +261,12 @@ router.delete("/trust-ledger/:id", async (req, res) => {
   }
 
   return res.status(204).send();
-});
+}));
 
-router.delete("/trust-ledger", async (_req, res) => {
+router.delete("/trust-ledger", asyncHandler(async (_req, res) => {
   const deletedCount = await clearLedgerEntries();
 
   return res.json({ deletedCount });
-});
+}));
 
 export default router;

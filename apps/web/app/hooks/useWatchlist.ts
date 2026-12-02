@@ -290,14 +290,23 @@ export function useWatchlist({
         }),
       });
 
-      const data = (await response.json()) as { entry?: LedgerEntry; message?: string; error?: string };
+      const data = (await response.json()) as { entry?: LedgerEntry | TradeEntry; pending?: boolean; message?: string; error?: string };
 
       if (!response.ok || !data.entry) {
         throw new Error(data.message ?? data.error ?? 'Could not close this trade.');
       }
 
+      if (response.status === 202 || data.pending) {
+        await loadWorkflow();
+        showToast({ type: 'warning', title: 'Broker close pending', body: 'The trade remains active until the exit fill is confirmed. Use Sync Broker to refresh its state.' });
+        return;
+      }
+
+      if (!('recordType' in data.entry)) throw new Error('Broker exit has not been confirmed.');
+      const closedEntry = data.entry;
+
       setTradeEntries((entries) => entries.filter((entry) => entry.id !== entryId));
-      setLedgerEntries((entries) => [data.entry!, ...entries]);
+      setLedgerEntries((entries) => [closedEntry, ...entries]);
       showToast({
         type: outcome === 'Win' ? 'success' : 'warning',
         title: `Trade closed: ${data.entry.symbol} (${outcome})`,
@@ -309,7 +318,7 @@ export function useWatchlist({
     } finally {
       setClosingTradeId(null);
     }
-  }, [onError, showToast, tradeEntries]);
+  }, [loadWorkflow, onError, showToast, tradeEntries]);
 
   const handleUpdatePaperTrade = useCallback(async (entryId: string) => {
     const currentPrice = Number(markPriceDrafts[entryId]);

@@ -7,7 +7,10 @@ let initPromise: Promise<PrismaClient> | null = null;
 export async function getDb() {
   if (prisma) return prisma;
 
-  initPromise ??= initDb();
+  initPromise ??= initDb().catch((error) => {
+    initPromise = null;
+    throw error;
+  });
 
   return initPromise;
 }
@@ -21,10 +24,15 @@ async function initDb() {
     connectionString: process.env.DATABASE_URL,
   });
 
-  prisma = new PrismaClient({ adapter });
-  await ensureSchema(prisma);
-
-  return prisma;
+  const client = new PrismaClient({ adapter });
+  try {
+    await ensureSchema(client);
+    prisma = client;
+    return client;
+  } catch (error) {
+    await client.$disconnect().catch(() => undefined);
+    throw error;
+  }
 }
 
 async function ensureSchema(client: PrismaClient) {

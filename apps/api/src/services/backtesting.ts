@@ -40,6 +40,7 @@ export type BacktestEquityPoint = {
 
 export type BacktestResult = {
   symbol: string;
+  dataSource: 'MARKET' | 'SYNTHETIC';
   strategy: BacktestStrategy;
   lookbackDays: number;
   candleCount: number;
@@ -85,7 +86,8 @@ export async function runBacktest(request: BacktestRequest): Promise<BacktestRes
     }
   }
 
-  if (candles.length < 30) {
+  const dataSource = candles.length < 30 ? 'SYNTHETIC' : 'MARKET';
+  if (dataSource === 'SYNTHETIC') {
     candles = generateSyntheticCandles(symbol, lookbackDays);
   }
 
@@ -304,6 +306,7 @@ export async function runBacktest(request: BacktestRequest): Promise<BacktestRes
 
   return {
     symbol,
+    dataSource,
     strategy,
     lookbackDays,
     candleCount: candles.length,

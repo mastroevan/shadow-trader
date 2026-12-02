@@ -1,9 +1,10 @@
+import { asyncHandler } from "../middleware/asyncHandler";
 import { Router } from "express";
 import { runTriggerAutomation } from "../services/automation";
 
 const router = Router();
 
-router.post("/automation/run", async (_req, res) => {
+router.post("/automation/run", asyncHandler(async (_req, res) => {
   try {
     const result = await runTriggerAutomation();
 
@@ -16,6 +17,6 @@ router.post("/automation/run", async (_req, res) => {
       message: "Trigger automation failed.",
     });
   }
-});
+}));
 
 export default router;

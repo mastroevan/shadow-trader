@@ -8,6 +8,8 @@ import observabilityRouter from './routes/observability';
 import automationRouter from './routes/automation';
 import brokersRouter from './routes/brokers';
 import { requireApiKey } from './middleware/apiKeyAuth';
+import { asyncHandler } from './middleware/asyncHandler';
+import { errorHandler } from './middleware/errorHandler';
 import { getDb } from './services/db';
 import { startAutomationScheduler } from './services/automationScheduler';
 import { startStartupScanner } from './services/startupScanner';
@@ -25,7 +27,7 @@ app.get('/', (_, res) =>
   }),
 );
 
-app.post('/api/dev/reset-demo-data', requireApiKey, async (_, res) => {
+app.post('/api/dev/reset-demo-data', requireApiKey, asyncHandler(async (_, res) => {
   if (process.env.NODE_ENV === 'production') {
     return res.status(404).json({
       ok: false,
@@ -57,7 +59,7 @@ app.post('/api/dev/reset-demo-data', requireApiKey, async (_, res) => {
       message: 'Failed to reset development data.',
     });
   }
-});
+}));
 
 app.get('/.well-known/appspecific/com.chrome.devtools.json', (_, res) => res.sendStatus(204));
 app.get('/health', (_, res) => res.json({ status: 'ok', service: 'shadow-trader-api' }));
@@ -68,6 +70,7 @@ app.use('/api', thesesRouter);
 app.use('/api', observabilityRouter);
 app.use('/api', automationRouter);
 app.use('/api', brokersRouter);
+app.use(errorHandler);
 
 const PORT = process.env.PORT || 3001;
 app.listen(PORT, () => {

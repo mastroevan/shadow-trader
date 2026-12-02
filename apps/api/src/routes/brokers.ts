@@ -1,3 +1,4 @@
+import { asyncHandler } from "../middleware/asyncHandler";
 import { Router } from "express";
 import {
   closeBrokerTrade,
@@ -9,7 +10,7 @@ import { parseNullableNumber } from "../services/watchlistFields";
 
 const router = Router();
 
-router.get("/brokers/status", async (_req, res) => {
+router.get("/brokers/status", asyncHandler(async (_req, res) => {
   try {
     const status = await getBrokerStatus();
     return res.json(status);
@@ -20,9 +21,9 @@ router.get("/brokers/status", async (_req, res) => {
       message: error instanceof Error ? error.message : "Failed to retrieve broker status",
     });
   }
-});
+}));
 
-router.post("/watchlist/:id/broker-execute", async (req, res) => {
+router.post("/watchlist/:id/broker-execute", asyncHandler(async (req, res) => {
   try {
     const result = await executeBrokerTrade(req.params.id, {
       broker: req.body.broker,
@@ -58,9 +59,9 @@ router.post("/watchlist/:id/broker-execute", async (req, res) => {
       message: error instanceof Error ? error.message : "Failed to execute broker trade",
     });
   }
-});
+}));
 
-router.post("/trade-list/:id/broker-sync", async (req, res) => {
+router.post("/trade-list/:id/broker-sync", asyncHandler(async (req, res) => {
   try {
     const trade = await syncBrokerTrade(req.params.id);
     if (!trade) {
@@ -77,9 +78,9 @@ router.post("/trade-list/:id/broker-sync", async (req, res) => {
       message: error instanceof Error ? error.message : "Failed to sync broker trade",
     });
   }
-});
+}));
 
-router.post("/trade-list/:id/broker-close", async (req, res) => {
+router.post("/trade-list/:id/broker-close", asyncHandler(async (req, res) => {
   try {
     const outcome = String(req.body.outcome ?? "");
     if (outcome !== "Win" && outcome !== "Loss") {
@@ -92,7 +93,7 @@ router.post("/trade-list/:id/broker-close", async (req, res) => {
     const entry = await closeBrokerTrade(
       req.params.id,
       outcome,
-      parseNullableNumber(req.body.exitPrice) ?? undefined
+      { exitPrice: parseNullableNumber(req.body.exitPrice) }
     );
 
     if (!entry) {
@@ -102,6 +103,7 @@ router.post("/trade-list/:id/broker-close", async (req, res) => {
       });
     }
 
+    if (!("recordType" in entry)) return res.status(202).json({ entry, pending: true });
     return res.json({ entry });
   } catch (error) {
     console.error("Broker close failed:", error);
@@ -110,6 +112,6 @@ router.post("/trade-list/:id/broker-close", async (req, res) => {
       message: error instanceof Error ? error.message : "Failed to close broker trade",
     });
   }
-});
+}));
 
 export default router;

@@ -218,6 +218,11 @@ export function BacktestModal({
         {/* Results View */}
         {result && (
           <div className="mt-6 space-y-6">
+            {result.dataSource === 'SYNTHETIC' && (
+              <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                Demo data: Market candles were unavailable. These results use randomly generated prices and are not historical performance.
+              </p>
+            )}
             {/* KPI Cards */}
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div className="rounded-xl border border-zinc-200 bg-white p-3.5 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">

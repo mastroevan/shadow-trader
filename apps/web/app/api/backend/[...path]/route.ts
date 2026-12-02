@@ -1,4 +1,5 @@
 import { auth } from "@/auth";
+import { isAllowedEmail } from "@/authAllowlist";
 import { NextRequest, NextResponse } from "next/server";
 
 const API_BASE_URL = process.env.API_INTERNAL_BASE_URL ?? "http://localhost:3001";
@@ -28,7 +29,7 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
 async function proxyRequest(request: NextRequest, path: string[]) {
   const session = await auth();
 
-  if (!session?.user) {
+  if (!session?.user || !isAllowedEmail(session.user.email)) {
     return NextResponse.json(
       { error: "UNAUTHORIZED", message: "Sign in required." },
       { status: 401 }

@@ -87,6 +87,49 @@ export async function getFinnhubCompanyNews(
   });
 }
 
+const CRYPTO_NAMES: Record<string, string[]> = {
+  BTC: ["bitcoin"], ETH: ["ethereum", "ether"], SOL: ["solana"],
+  DOGE: ["dogecoin"], XRP: ["ripple"], ADA: ["cardano"], AVAX: ["avalanche"],
+};
+
+export async function getFinnhubCryptoNews(baseAsset: string): Promise<FinnhubNewsItem[]> {
+  const token = process.env.FINNHUB_API_KEY;
+  if (!token) throw new Error("Missing FINNHUB_API_KEY");
+
+  const response = await fetchWithTimeout(
+    `${FINNHUB_BASE_URL}/news?category=crypto&token=${encodeURIComponent(token)}`
+  );
+  if (!response.ok) throw new Error(`Finnhub crypto news request failed: ${response.status}`);
+  const data = (await response.json()) as unknown;
+  if (!Array.isArray(data)) return [];
+
+  const symbol = baseAsset.trim().toUpperCase();
+  const terms = [symbol, ...(CRYPTO_NAMES[symbol] ?? [])];
+  const matchesAsset = (text: string) => terms.some((term) =>
+    new RegExp(`\\b${term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text)
+  );
+  const now = Math.floor(Date.now() / 1000);
+  const recentCutoff = now - 7 * 86400;
+
+  return data
+    .filter((item): item is Record<string, unknown> => item !== null && typeof item === "object" && !Array.isArray(item))
+    .filter((item) => {
+      const published = Number(item.datetime);
+      return published >= recentCutoff && published <= now + 300 &&
+        typeof item.headline === "string" && item.headline.trim().length > 0 &&
+        typeof item.url === "string" && item.url.startsWith("https://") &&
+        matchesAsset(`${item.headline} ${String(item.summary ?? "")} ${String(item.related ?? "")}`);
+    })
+    .slice(0, 10)
+    .map((item) => ({
+      headline: String(item.headline),
+      summary: String(item.summary ?? ""),
+      source: String(item.source ?? "Finnhub"),
+      url: String(item.url),
+      datetime: Number(item.datetime),
+    }));
+}
+
 async function getFinnhubCompanyNewsOnce(
   cleanSymbol: string
 ): Promise<FinnhubNewsItem[]> {

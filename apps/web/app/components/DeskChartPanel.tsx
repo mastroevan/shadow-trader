@@ -19,6 +19,8 @@ import {
   formatAnalysisTimeframe,
   formatCandleTime,
   formatCurrency,
+  formatFeedAge,
+  formatFeedTime,
   formatTime,
 } from '../utils/formatters';
 import { EmptyState } from './ui/EmptyState';
@@ -34,6 +36,8 @@ export function DeskChartPanel({
   loading,
   livePolling,
   lastLiveRefresh,
+  candleSource,
+  fetchedAt,
   onRefresh,
 }: {
   symbol: string;
@@ -45,6 +49,8 @@ export function DeskChartPanel({
   loading: boolean;
   livePolling: boolean;
   lastLiveRefresh: string | null;
+  candleSource?: string;
+  fetchedAt?: string;
   onRefresh: () => void;
 }) {
   const chartData = candles.slice(-80).map((candle) => ({
@@ -56,6 +62,7 @@ export function DeskChartPanel({
   const minClose = closeValues.length ? Math.min(...closeValues) : 0;
   const maxClose = closeValues.length ? Math.max(...closeValues) : 0;
   const padding = Math.max((maxClose - minClose) * 0.15, maxClose * 0.001, 1);
+  const latestCandle = candles.length ? Math.max(...candles.map((candle) => candle.timestamp)) : null;
 
   return (
     <section className={CARD_CLASS}>
@@ -160,10 +167,11 @@ export function DeskChartPanel({
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3 text-xs font-semibold uppercase text-zinc-500 dark:text-zinc-400">
-          <span>Source: {quote?.source ?? 'N/A'}</span>
+          <span>Quote source: {quote?.source ?? 'N/A'}</span>
+          <span>Candle source: {candles.length ? (candleSource ?? (instrument?.assetClass === 'crypto' ? 'coinbase-exchange' : 'yahoo-chart-api')) : 'N/A'}</span>
           <span>Candles: {candles.length}</span>
           <span>Exchange: {instrument?.exchange ?? 'N/A'}</span>
-          <span>Live: {lastLiveRefresh ? formatTime(lastLiveRefresh) : 'Waiting'}</span>
+          <span>Fetched: {formatTime(lastLiveRefresh ?? fetchedAt)}</span>
         </div>
         <button
           type="button"
@@ -174,6 +182,10 @@ export function DeskChartPanel({
           <RefreshCw className={`h-4 w-4 ${livePolling ? 'animate-spin' : ''}`} />
           {livePolling ? 'Refreshing' : 'Refresh'}
         </button>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-zinc-500 dark:text-zinc-400">
+        <span>Quote as of {formatFeedTime(quote?.timestamp)} · {formatFeedAge(quote?.timestamp, fetchedAt)}</span>
+        <span>Latest candle starts {formatFeedTime(latestCandle)} · {formatFeedAge(latestCandle, fetchedAt)}</span>
       </div>
     </section>
   );

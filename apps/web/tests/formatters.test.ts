@@ -6,6 +6,8 @@ import {
   formatCandleTime,
   formatCurrency,
   formatDate,
+  formatFeedAge,
+  formatFeedTime,
   formatNumber,
   formatPercent,
   formatShortDate,
@@ -16,6 +18,11 @@ import {
 } from '../app/utils/formatters';
 
 describe('formatters', () => {
+  it('shows feed time and age separately from fetch time', () => {
+    assert.equal(formatFeedTime(1700000000), '2023-11-14 22:13 UTC');
+    assert.equal(formatFeedAge(1700000000, '2023-11-14T22:18:20.000Z'), '5m old at fetch');
+    assert.equal(formatFeedAge(0, '2023-11-14T22:18:20.000Z'), 'Age unavailable');
+  });
   describe('titleCase', () => {
     it('converts underscore-separated words to Title Case', () => {
       assert.equal(titleCase('INTRADAY_MOMENTUM'), 'Intraday Momentum');

@@ -1,3 +1,4 @@
+import { asyncHandler } from "../middleware/asyncHandler";
 import { Router } from "express";
 import { fetchWithTimeout } from "../utils/fetchWithTimeout";
 
@@ -9,7 +10,7 @@ const AGENT_HEALTH_URL =
     "/health"
   );
 
-router.get("/observability/health", async (_req, res) => {
+router.get("/observability/health", asyncHandler(async (_req, res) => {
   let agent: unknown = null;
   let agentReachable = false;
 
@@ -38,6 +39,6 @@ router.get("/observability/health", async (_req, res) => {
       healthUrl: AGENT_HEALTH_URL,
     },
   });
-});
+}));
 
 export default router;

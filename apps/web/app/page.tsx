@@ -557,6 +557,8 @@ export default function Home() {
               loading={loading}
               livePolling={livePolling}
               lastLiveRefresh={lastLiveRefresh}
+              candleSource={result?.meta?.candleSource}
+              fetchedAt={result?.meta?.refreshedAt ?? result?.meta?.analyzedAt}
               onRefresh={() => void refreshMarketSnapshot()}
             />
 

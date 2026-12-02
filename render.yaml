@@ -9,6 +9,8 @@ services:
     envVars:
       - key: OPENAI_API_KEY
         sync: false
+      - key: AGENT_INTERNAL_KEY
+        sync: false
       - key: OPENAI_MODEL_FAST
         value: gpt-4o-mini
       - key: OPENAI_MODEL_DEEP
@@ -34,11 +36,15 @@ services:
         sync: false
       - key: AGENT_URL
         value: https://shadow-trader-agent.onrender.com/analyze
+      - key: AGENT_INTERNAL_KEY
+        sync: false
       - key: AGENT_TIMEOUT_MS
         value: 95000
       - key: NEXT_PUBLIC_FRONTEND_URL
         value: https://shadow-trader-web.onrender.com
       - key: INTERNAL_API_KEY
+        sync: false
+      - key: BROKER_PERSISTENCE_ALERT_WEBHOOK_URL
         sync: false
 
   - type: web

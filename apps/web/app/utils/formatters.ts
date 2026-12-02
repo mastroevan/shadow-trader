@@ -45,6 +45,24 @@ export function formatCandleTime(timestamp: number): string {
   }).format(date);
 }
 
+export function formatFeedTime(timestamp?: number | null): string {
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp) || timestamp <= 0) return 'Unavailable';
+  const date = new Date(timestamp * 1000);
+  if (Number.isNaN(date.getTime())) return 'Unavailable';
+  return `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
+
+export function formatFeedAge(timestamp?: number | null, fetchedAt?: string | null): string {
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp) || timestamp <= 0 || !fetchedAt) return 'Age unavailable';
+  const ageSeconds = (Date.parse(fetchedAt) / 1000) - timestamp;
+  if (!Number.isFinite(ageSeconds)) return 'Age unavailable';
+  if (ageSeconds < -60) return 'Feed clock ahead';
+  if (ageSeconds < 60) return 'Under 1m old at fetch';
+  if (ageSeconds < 3600) return `${Math.floor(ageSeconds / 60)}m old at fetch`;
+  if (ageSeconds < 86400) return `${Math.floor(ageSeconds / 3600)}h old at fetch`;
+  return `${Math.floor(ageSeconds / 86400)}d old at fetch`;
+}
+
 function parseValidDate(value?: string | null): Date | null {
   if (!value) return null;
   const date = new Date(value);

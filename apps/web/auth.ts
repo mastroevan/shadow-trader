@@ -1,13 +1,7 @@
 import NextAuth from "next-auth";
 import GitHub from "next-auth/providers/github";
 import Google from "next-auth/providers/google";
-
-const allowedEmails = new Set(
-  (process.env.AUTH_ALLOWED_EMAILS ?? "")
-    .split(",")
-    .map((email) => email.trim().toLowerCase())
-    .filter(Boolean)
-);
+import { isAllowedEmail } from "./authAllowlist";
 
 export const { handlers, auth, signIn } = NextAuth({
   providers: [
@@ -25,15 +19,10 @@ export const { handlers, auth, signIn } = NextAuth({
   },
   callbacks: {
     authorized({ auth }) {
-      return Boolean(auth?.user);
+      return isAllowedEmail(auth?.user?.email);
     },
     signIn({ profile }) {
-      const email = profile?.email?.toLowerCase();
-
-      if (allowedEmails.size === 0) {
-        return true;
-      }
-      return Boolean(email && allowedEmails.has(email));
+      return isAllowedEmail(profile?.email);
     },
     session({ session, token }) {
       if (session.user && token.sub) {

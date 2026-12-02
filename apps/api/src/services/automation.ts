@@ -1,6 +1,5 @@
 import { getFinnhubQuote } from "./finnhub";
 import {
-  closeTradeEntry,
   listTradeEntries,
   listWatchlistEntries,
   markWatchlistEntryPendingConfirmation,
@@ -8,6 +7,7 @@ import {
   type TradeEntry,
   type WatchlistEntry,
 } from "./watchlist";
+import { closeBrokerTrade, syncBrokerTrade } from "./brokers/brokerManager";
 import { getCryptoQuote } from "./marketSnapshot/crypto";
 import { resolveInstrument } from "../utils/symbols";
 
@@ -109,8 +109,17 @@ export async function runTriggerAutomation(): Promise<AutomationRunResult> {
     }
   }
 
-  for (const trade of tradeEntries) {
+  for (const listedTrade of tradeEntries) {
+    let trade = listedTrade;
     try {
+      if (trade.brokerOrderId &&
+          (trade.brokerStatus !== "FILLED" || trade.brokerExitOrderId || trade.brokerClosing)) {
+        const reconciled = await syncBrokerTrade(trade.id);
+        if (!reconciled || "recordType" in reconciled) continue;
+        trade = reconciled;
+      }
+      if (listedTrade.brokerClosing && !listedTrade.brokerExitOrderId) continue;
+      if (trade.brokerClosing || trade.brokerExitOrderId || trade.brokerStatus === "SUBMITTED") continue;
       const price = await getLatestPrice(trade.symbol);
       const marked = await updatePaperTradeEntry(trade.id, {
         currentPrice: price,
@@ -122,12 +131,12 @@ export async function runTriggerAutomation(): Promise<AutomationRunResult> {
         const stopReason =
           exit.reason ||
           `price ${formatPrice(price)} reached stop ${formatPrice(currentTrade.stopLoss)}`;
-        const closed = await closeTradeEntry(trade.id, "Loss", {
+        const closed = await closeBrokerTrade(trade.id, "Loss", {
           exitPrice: price,
           notes: `Automation closed this paper trade at stop loss: ${stopReason}`,
         });
 
-        if (closed) {
+        if (closed && "recordType" in closed) {
           result.actions.push({
             type: "STOP_LOSS_HIT",
             symbol: trade.symbol,
@@ -149,12 +158,12 @@ export async function runTriggerAutomation(): Promise<AutomationRunResult> {
         continue;
       }
 
-      const closed = await closeTradeEntry(trade.id, exit.outcome, {
+      const closed = await closeBrokerTrade(trade.id, exit.outcome, {
         exitPrice: price,
         notes: `Automation closed this paper trade: ${exit.reason}`,
       });
 
-      if (closed) {
+      if (closed && "recordType" in closed) {
         result.actions.push({
           type: "EXIT_TRIGGERED",
           symbol: trade.symbol,

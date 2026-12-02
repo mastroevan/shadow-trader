@@ -12,7 +12,10 @@ export async function getMarketSnapshot(instrument: Instrument): Promise<MarketS
     const [quote, candles, news, technicals] = await Promise.all([
       getCryptoQuote(instrument),
       getCryptoCandles(instrument),
-      getCryptoNews(instrument),
+      getCryptoNews(instrument).catch((error) => {
+        console.warn(`Crypto news failed for ${instrument.symbol}; continuing without headlines:`, error);
+        return [];
+      }),
       getCryptoTechnicalIndicators(instrument),
     ]);
 
@@ -43,6 +46,10 @@ export async function getMarketSnapshot(instrument: Instrument): Promise<MarketS
     news,
     technicals,
   };
+}
+
+export function getCandleSource(instrument: Instrument): "coinbase-exchange" | "yahoo-chart-api" {
+  return instrument.assetClass === "crypto" ? "coinbase-exchange" : "yahoo-chart-api";
 }
 
 export function isValidMarketQuote(

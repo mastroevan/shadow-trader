@@ -40,6 +40,7 @@ export type TradePlan = {
 
 export type Quote = {
   source?: string;
+  timestamp?: number;
   symbol?: string;
   price?: number;
   high?: number;
@@ -80,7 +81,8 @@ export type NewsItem = {
 };
 
 export type ThesisStatus = 'ACTIVE' | 'TRIGGERED' | 'INVALIDATED' | 'EXPIRED';
-export type WatchlistStatus = 'Watching' | 'Triggered Review' | 'Pending Confirmation' | 'Triggered' | 'Invalidated' | 'Expired';
+export type WatchlistStatus = 'Watching' | 'Triggered Review' | 'Pending Confirmation' | 'Triggered' | 'Closing' | 'Invalidated' | 'Expired';
+export type BrokerLifecycleStatus = 'SUBMITTED' | 'PARTIALLY_FILLED' | 'FILLED' | 'CANCELED' | 'CLOSED';
 export type AssetClass = 'stock' | 'crypto';
 export type WatchlistDecision = 'auto-added' | 'added' | 'manual' | 'rejected' | 'waiting';
 
@@ -147,6 +149,7 @@ export type AnalyzeResponse = {
   meta?: {
     symbol?: string;
     quoteSource?: string;
+    candleSource?: string;
     candleCount?: number;
     instrument?: InstrumentMeta;
     analyzedAt?: string;
@@ -213,7 +216,12 @@ export type SavedWatchlistEntry = {
   brokerProvider?: 'ALPACA' | 'COINBASE' | 'SIMULATED';
   brokerOrderId?: string;
   executionMode?: 'PAPER' | 'LIVE';
-  brokerStatus?: string;
+  brokerStatus?: BrokerLifecycleStatus;
+  brokerRequestedQty?: number;
+  brokerFilledQty?: number;
+  brokerExitOrderId?: string;
+  brokerExitStatus?: BrokerLifecycleStatus;
+  brokerClosing?: boolean;
   brokerFillPrice?: number;
   brokerFilledAt?: string;
   createdAt: string;
@@ -221,7 +229,7 @@ export type SavedWatchlistEntry = {
 };
 
 export type TradeEntry = SavedWatchlistEntry & {
-  status: 'Triggered';
+  status: 'Triggered' | 'Closing';
   entryDate: string | null;
   entryPrice: number | null;
   currentPrice: number | null;
@@ -238,14 +246,19 @@ export type TradeEntry = SavedWatchlistEntry & {
   brokerProvider?: 'ALPACA' | 'COINBASE' | 'SIMULATED';
   brokerOrderId?: string;
   executionMode?: 'PAPER' | 'LIVE';
-  brokerStatus?: string;
+  brokerStatus?: BrokerLifecycleStatus;
+  brokerRequestedQty?: number;
+  brokerFilledQty?: number;
+  brokerExitOrderId?: string;
+  brokerExitStatus?: BrokerLifecycleStatus;
+  brokerClosing?: boolean;
   brokerFillPrice?: number;
   brokerFilledAt?: string;
 };
 
 export type LedgerEntry = SavedWatchlistEntry & {
   ledgerId: string;
-  recordType: 'Invalidated Setup' | 'Expired Setup' | 'Closed Trade';
+  recordType: 'Invalidated Setup' | 'Expired Setup' | 'Closed Trade' | 'Canceled Order';
   dateInvalidated?: string;
   invalidationReason?: string;
   expirationDate?: string;
@@ -329,6 +342,7 @@ export type BacktestEquityPoint = {
 
 export type BacktestResult = {
   symbol: string;
+  dataSource: 'MARKET' | 'SYNTHETIC';
   strategy: BacktestStrategy;
   lookbackDays: number;
   candleCount: number;

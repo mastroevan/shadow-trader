@@ -8,7 +8,8 @@ Focus area: **Financial Services**
 
 ## What It Does
 
-- Fetches live quote and recent company news from Finnhub.
+- Fetches stock quotes and company news from Finnhub, crypto headlines from Finnhub's crypto market feed, and crypto quotes and candles from Coinbase Exchange.
+- Shows the source and provider timestamp for quotes and candles, alongside their age when fetched.
 - Adds technical context with a 20-day SMA trend signal.
 - Sends quote, signals, and headlines to an OpenAI/LangGraph Python agent.
 - Lets the user pick the market while the AI chooses strategy, analysis timeframe, expected hold, setup type, bias, and confidence.
@@ -24,6 +25,7 @@ flowchart LR
   UI["Next.js UI"] --> API["Node API"]
   API --> Finnhub["Finnhub quote/news"]
   API --> Yahoo["Yahoo chart data"]
+  API --> Coinbase["Coinbase Exchange quotes/candles"]
   API --> Agent["Python OpenAI/LangGraph agent"]
   Agent --> OpenAI["OpenAI model"]
   API --> Postgres["PostgreSQL via Prisma"]
@@ -92,10 +94,12 @@ Required:
 - `OPENAI_MODEL_FAST` defaults to `gpt-4o-mini`
 - `OPENAI_MODEL_DEEP` defaults to `gpt-4o`
 - `INTERNAL_API_KEY`
+- `AGENT_INTERNAL_KEY` (the same secret on API and agent)
 - `AUTH_SECRET`
 - `AUTH_URL`
 - `AUTH_GITHUB_ID`
 - `AUTH_GITHUB_SECRET`
+- `AUTH_ALLOWED_EMAILS` (comma-separated; an empty value denies access)
 
 Optional:
 
@@ -103,7 +107,6 @@ Optional:
 - `AGENT_TIMEOUT_MS`
 - `NEXT_PUBLIC_FRONTEND_URL`
 - `API_INTERNAL_BASE_URL`
-- `AUTH_ALLOWED_EMAILS`
 - `AUTOMATION_ENABLED`
 - `AUTOMATION_INTERVAL_MS`
 - `AUTOMATION_ENTRY_MOVE_PCT`
