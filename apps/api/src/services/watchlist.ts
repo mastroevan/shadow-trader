@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type { BrokerLifecycleStatus, BrokerType } from "./brokers/types";
+import type {
+  BrokerExitAttemptRecord,
+  BrokerExitFillRecord,
+  BrokerLedgerOriginalSnapshot,
+  BrokerLifecycleStatus,
+  BrokerPostFinalizationEvent,
+  BrokerType,
+} from "./brokers/types";
 import { getDb } from "./db";
 import {
   normalizeTimeHorizon,
@@ -84,16 +91,37 @@ export type TradeEntry = WatchlistEntry & {
   notes: string;
   brokerProvider?: BrokerType;
   brokerOrderId?: string;
+  brokerClientOrderId?: string;
+  brokerSimulated?: boolean;
+  brokerSubmittedAt?: string;
   brokerStatus?: BrokerLifecycleStatus;
   brokerRequestedQty?: number;
   brokerFilledQty?: number;
   brokerEntryOrderCanceled?: boolean;
+  brokerEntryOrderRejected?: boolean;
+  brokerRejectionReason?: string;
+  brokerEntryFees?: number;
   brokerFillPrice?: number | null;
   brokerFilledAt?: string | null;
+  brokerEntryEvidenceUpdatedAt?: string | null;
+  brokerChildOrderIds?: string[];
+  brokerUnresolvedChildOrderIds?: string[];
   brokerExitOrderId?: string;
+  brokerExitClientOrderId?: string;
+  brokerExitSubmittedAt?: string;
+  brokerExitAttempt?: number;
   brokerExitStatus?: BrokerLifecycleStatus;
   brokerExitFilledQty?: number;
   brokerExitFillPrice?: number | null;
+  brokerExitFills?: Record<string, BrokerExitFillRecord>;
+  brokerExitAttempts?: Record<string, BrokerExitAttemptRecord>;
+  brokerCumulativeExitQty?: number;
+  brokerCumulativeExitNotional?: number;
+  brokerRemainingQty?: number;
+  brokerOverfillQty?: number;
+  brokerPartialRealizedPnl?: number | null;
+  brokerReconciliationRequired?: boolean;
+  brokerReconciliationReason?: string;
   brokerCloseOutcome?: "Win" | "Loss";
   brokerCloseNotes?: string;
   brokerClosing?: boolean;
@@ -102,7 +130,12 @@ export type TradeEntry = WatchlistEntry & {
 
 export type LedgerEntry = WatchlistEntry & {
   ledgerId: string;
-  recordType: "Invalidated Setup" | "Expired Setup" | "Closed Trade" | "Canceled Order";
+  recordType:
+    | "Invalidated Setup"
+    | "Expired Setup"
+    | "Closed Trade"
+    | "Canceled Order"
+    | "Rejected Order";
   dateInvalidated?: string;
   invalidationReason?: string;
   expirationDate?: string;
@@ -124,14 +157,54 @@ export type LedgerEntry = WatchlistEntry & {
   stopLossHit?: boolean;
   timeInTrade?: string;
   notes?: string;
+  brokerProvider?: BrokerType;
   brokerStatus?: BrokerLifecycleStatus;
+  brokerOrderId?: string;
+  brokerClientOrderId?: string;
+  brokerSimulated?: boolean;
+  executionMode?: "PAPER" | "LIVE";
+  brokerSubmittedAt?: string;
+  brokerFilledQty?: number;
+  brokerFillPrice?: number | null;
+  brokerFilledAt?: string | null;
+  brokerEntryFees?: number;
+  brokerEntryEvidenceUpdatedAt?: string | null;
+  brokerEntrySupersededPrices?: number[];
+  brokerRejectionReason?: string;
   brokerExitOrderId?: string;
   brokerExitFillPrice?: number | null;
+  brokerExitFills?: Record<string, BrokerExitFillRecord>;
+  brokerExitAttempts?: Record<string, BrokerExitAttemptRecord>;
+  brokerCumulativeExitQty?: number;
+  brokerCumulativeExitNotional?: number;
+  brokerOverfillQty?: number;
+  brokerReconciliationRequired?: boolean;
+  brokerReconciliationReason?: string;
+  brokerReconciliationStatus?: "RECONCILED" | "DISPUTED";
+  brokerOriginalLedgerSnapshot?: BrokerLedgerOriginalSnapshot;
+  brokerPostFinalizationHistory?: BrokerPostFinalizationEvent[];
+  brokerAlertedDiscrepancyKeys?: string[];
 };
 
 const KIND_WATCHLIST = "WATCHLIST";
 export const KIND_PAPER_TRADE = "PAPER_TRADE";
 const KIND_LEDGER = "LEDGER";
+const MUTABLE_WATCHLIST_STATUSES = [
+  "Watching",
+  "Triggered Review",
+  "Pending Confirmation",
+];
+
+export class WatchlistConflictError extends Error {
+  readonly code: string;
+  readonly statusCode = 409;
+
+  constructor(message: string, code = "WATCHLIST_EXECUTION_CONFLICT") {
+    super(message);
+    this.name = "WatchlistConflictError";
+    this.code = code;
+  }
+}
 
 export type GateRejection = { rejected: true; reasons: string[] };
 
@@ -197,9 +270,15 @@ export async function upsertWatchlistEntry(
   input: CreateWatchlistEntryInput
 ): Promise<{ entry: WatchlistEntry; created: boolean }> {
   const db = await getDb();
-  const now = new Date().toISOString();
   const normalizedSymbol = input.symbol.toUpperCase();
-  const [existing, ledgerEntries] = await Promise.all([
+  const [executing, existing, ledgerEntries] = await Promise.all([
+    db.tradeLifecycleEntry.findFirst({
+      where: {
+        kind: KIND_WATCHLIST,
+        symbol: normalizedSymbol,
+        status: "Executing",
+      },
+    }),
     db.tradeLifecycleEntry.findFirst({
       where: {
         kind: KIND_WATCHLIST,
@@ -209,6 +288,13 @@ export async function upsertWatchlistEntry(
     }),
     listLedgerEntries(),
   ]);
+
+  if (executing) {
+    throw new WatchlistConflictError(
+      `Cannot update or rescan ${normalizedSymbol} while a broker execution is in progress or pending reconciliation.`
+    );
+  }
+
   const created = !existing;
   const existingEntry = existing ? normalizeStoredEntry(parsePayload<WatchlistEntry>(existing.payloadJson)) : null;
 
@@ -240,6 +326,11 @@ export async function upsertWatchlistEntry(
     trendStrength: input.trendStrength,
     closedTrades: ledgerEntries,
   });
+
+  const nowDate = existing
+    ? new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1))
+    : new Date();
+  const now = nowDate.toISOString();
 
   const savedEntry: WatchlistEntry = existingEntry
     ? {
@@ -281,11 +372,40 @@ export async function upsertWatchlistEntry(
         updatedAt: now,
       };
 
-  await db.tradeLifecycleEntry.upsert({
-    where: { id: savedEntry.id },
-    create: lifecycleRowInput(KIND_WATCHLIST, savedEntry),
-    update: lifecycleRowUpdate(KIND_WATCHLIST, savedEntry),
-  });
+  if (existing) {
+    const changed = await db.tradeLifecycleEntry.updateMany({
+      where: {
+        id: existing.id,
+        kind: KIND_WATCHLIST,
+        status: "Watching",
+        updatedAt: existing.updatedAt,
+      },
+      data: lifecycleRowUpdate(KIND_WATCHLIST, savedEntry),
+    });
+    if (changed.count !== 1) {
+      throw new WatchlistConflictError(
+        `Watchlist entry for ${normalizedSymbol} changed or entered broker execution during update.`
+      );
+    }
+  } else {
+    await db.$transaction(async (tx) => {
+      const concurrentExecuting = await tx.tradeLifecycleEntry.findFirst({
+        where: {
+          kind: KIND_WATCHLIST,
+          symbol: normalizedSymbol,
+          status: "Executing",
+        },
+      });
+      if (concurrentExecuting) {
+        throw new WatchlistConflictError(
+          `Cannot rescan ${normalizedSymbol} while a broker execution is in progress or pending reconciliation.`
+        );
+      }
+      await tx.tradeLifecycleEntry.create({
+        data: lifecycleRowInput(KIND_WATCHLIST, savedEntry),
+      });
+    });
+  }
 
   return { entry: savedEntry, created };
 }
@@ -392,6 +512,11 @@ export async function moveWatchlistEntry(
   });
 
   if (!row || row.kind !== KIND_WATCHLIST) return null;
+  if (row.status === "Executing") {
+    throw new WatchlistConflictError(
+      "Cannot transition a watchlist setup while a broker execution is in progress or pending reconciliation."
+    );
+  }
 
   let previousEntry = normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson));
   if (status === "Triggered") {
@@ -409,9 +534,18 @@ export async function moveWatchlistEntry(
 
   await db.$transaction(async (tx) => {
     const removed = await tx.tradeLifecycleEntry.deleteMany({
-      where: { id, kind: KIND_WATCHLIST, updatedAt: row.updatedAt },
+      where: {
+        id,
+        kind: KIND_WATCHLIST,
+        status: { in: MUTABLE_WATCHLIST_STATUSES },
+        updatedAt: row.updatedAt,
+      },
     });
-    if (removed.count !== 1) throw new Error("Watchlist entry changed during status transition.");
+    if (removed.count !== 1) {
+      throw new WatchlistConflictError(
+        "Watchlist entry changed or entered broker execution during status transition."
+      );
+    }
     await tx.tradeLifecycleEntry.create({
       data: lifecycleRowInput(
         status === "Triggered" ? KIND_PAPER_TRADE : KIND_LEDGER,
@@ -429,10 +563,26 @@ export async function deleteWatchlistEntry(id: string): Promise<boolean> {
     where: {
       id,
       kind: KIND_WATCHLIST,
+      status: { not: "Executing" },
     },
   });
 
-  return result.count > 0;
+  if (result.count > 0) return true;
+
+  const executing = await db.tradeLifecycleEntry.findFirst({
+    where: {
+      id,
+      kind: KIND_WATCHLIST,
+      status: "Executing",
+    },
+  });
+  if (executing) {
+    throw new WatchlistConflictError(
+      "Cannot delete a watchlist setup while a broker execution is in progress or pending reconciliation."
+    );
+  }
+
+  return false;
 }
 
 export async function deleteLedgerEntry(id: string): Promise<boolean> {
@@ -468,6 +618,11 @@ export async function openPaperTradeEntry(
   });
 
   if (!row || row.kind !== KIND_WATCHLIST) return null;
+  if (row.status === "Executing") {
+    throw new WatchlistConflictError(
+      "Cannot open a paper trade while a broker execution is in progress or pending reconciliation."
+    );
+  }
 
   const storedEntry = normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson));
   const ledgerEntries = await listLedgerEntries();
@@ -481,9 +636,18 @@ export async function openPaperTradeEntry(
 
   await db.$transaction(async (tx) => {
     const removed = await tx.tradeLifecycleEntry.deleteMany({
-      where: { id, kind: KIND_WATCHLIST, updatedAt: row.updatedAt },
+      where: {
+        id,
+        kind: KIND_WATCHLIST,
+        status: { in: MUTABLE_WATCHLIST_STATUSES },
+        updatedAt: row.updatedAt,
+      },
     });
-    if (removed.count !== 1) throw new Error("Watchlist entry changed during paper trade transition.");
+    if (removed.count !== 1) {
+      throw new WatchlistConflictError(
+        "Watchlist entry changed or entered broker execution during paper trade transition."
+      );
+    }
     await tx.tradeLifecycleEntry.create({ data: lifecycleRowInput(KIND_PAPER_TRADE, trade) });
   });
 
@@ -503,7 +667,13 @@ export async function markWatchlistEntryPendingConfirmation(
     listLedgerEntries(),
   ]);
 
-  if (!row || row.kind !== KIND_WATCHLIST || row.status !== "Watching") return null;
+  if (!row || row.kind !== KIND_WATCHLIST) return null;
+  if (row.status === "Executing") {
+    throw new WatchlistConflictError(
+      "Cannot mark a watchlist setup pending confirmation while broker execution is pending reconciliation."
+    );
+  }
+  if (row.status !== "Watching") return null;
 
   const current = normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson));
   const entryPrice = input.triggerPrice;
@@ -521,7 +691,7 @@ export async function markWatchlistEntryPendingConfirmation(
     trendStrength: current.trendStrength,
     closedTrades: ledgerEntries,
   });
-  const now = new Date().toISOString();
+  const now = new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1)).toISOString();
   const nextEntry: WatchlistEntry = {
     ...current,
     status: "Triggered Review",
@@ -542,10 +712,20 @@ export async function markWatchlistEntryPendingConfirmation(
     updatedAt: now,
   };
 
-  await db.tradeLifecycleEntry.update({
-    where: { id },
+  const changed = await db.tradeLifecycleEntry.updateMany({
+    where: {
+      id,
+      kind: KIND_WATCHLIST,
+      status: "Watching",
+      updatedAt: row.updatedAt,
+    },
     data: lifecycleRowUpdate(KIND_WATCHLIST, nextEntry),
   });
+  if (changed.count !== 1) {
+    throw new WatchlistConflictError(
+      "Watchlist entry changed or entered broker execution before confirmation update."
+    );
+  }
 
   return nextEntry;
 }
@@ -560,6 +740,11 @@ export async function evaluateWatchlistRiskGate(
   ]);
 
   if (!row || row.kind !== KIND_WATCHLIST) return null;
+  if (row.status === "Executing") {
+    throw new WatchlistConflictError(
+      "Cannot re-evaluate risk gate while a broker execution is in progress or pending reconciliation."
+    );
+  }
 
   const current = normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson));
   const entryPrice =
@@ -583,7 +768,7 @@ export async function evaluateWatchlistRiskGate(
     closedTrades: ledgerEntries,
   });
 
-  const now = new Date().toISOString();
+  const now = new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1)).toISOString();
   const nextEntry: WatchlistEntry = {
     ...current,
     entryPrice,
@@ -599,10 +784,20 @@ export async function evaluateWatchlistRiskGate(
     updatedAt: now,
   };
 
-  await db.tradeLifecycleEntry.update({
-    where: { id },
+  const changed = await db.tradeLifecycleEntry.updateMany({
+    where: {
+      id,
+      kind: KIND_WATCHLIST,
+      status: { in: MUTABLE_WATCHLIST_STATUSES },
+      updatedAt: row.updatedAt,
+    },
     data: lifecycleRowUpdate(KIND_WATCHLIST, nextEntry),
   });
+  if (changed.count !== 1) {
+    throw new WatchlistConflictError(
+      "Watchlist entry changed or entered broker execution during risk gate evaluation."
+    );
+  }
 
   return { entry: nextEntry, evaluation };
 }
@@ -613,9 +808,16 @@ export async function skipPendingWatchlistConfirmation(id: string): Promise<Watc
     where: { id },
   });
 
-  if (!row || row.kind !== KIND_WATCHLIST || (row.status !== "Triggered Review" && row.status !== "Pending Confirmation")) return null;
+  if (!row || row.kind !== KIND_WATCHLIST) return null;
+  if (row.status === "Executing") {
+    throw new WatchlistConflictError(
+      "Cannot skip confirmation while a broker execution is in progress or pending reconciliation."
+    );
+  }
+  if (row.status !== "Triggered Review" && row.status !== "Pending Confirmation") return null;
 
   const current = normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson));
+  const now = new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1)).toISOString();
   const nextEntry: WatchlistEntry = {
     ...current,
     status: "Watching",
@@ -629,13 +831,23 @@ export async function skipPendingWatchlistConfirmation(id: string): Promise<Watc
     triggerReason: undefined,
     triggerWarning: undefined,
     triggerWarningAt: undefined,
-    updatedAt: new Date().toISOString(),
+    updatedAt: now,
   };
 
-  await db.tradeLifecycleEntry.update({
-    where: { id },
+  const changed = await db.tradeLifecycleEntry.updateMany({
+    where: {
+      id,
+      kind: KIND_WATCHLIST,
+      status: { in: ["Triggered Review", "Pending Confirmation"] },
+      updatedAt: row.updatedAt,
+    },
     data: lifecycleRowUpdate(KIND_WATCHLIST, nextEntry),
   });
+  if (changed.count !== 1) {
+    throw new WatchlistConflictError(
+      "Watchlist entry changed or entered broker execution before confirmation skip."
+    );
+  }
 
   return nextEntry;
 }
@@ -683,7 +895,7 @@ export async function updatePaperTradeEntry(
 export async function closeTradeEntry(
   id: string,
   outcome: "Win" | "Loss",
-  input: { exitPrice?: number | null; notes?: string }
+  input: { exitPrice?: number | null; notes?: string; stopLossHit?: boolean }
 ): Promise<LedgerEntry | null> {
   const db = await getDb();
   const row = await db.tradeLifecycleEntry.findUnique({
@@ -693,12 +905,81 @@ export async function closeTradeEntry(
   if (!row || row.kind !== KIND_PAPER_TRADE) return null;
 
   const trade = normalizeTradeEntry(parsePayload<TradeEntry>(row.payloadJson));
-  if (trade.brokerOrderId && trade.brokerStatus !== "CLOSED") {
-    throw new Error("Broker exit must be confirmed before moving the trade to the ledger.");
+  const isBrokerBacked = Boolean(trade.brokerOrderId || trade.brokerProvider);
+  if (isBrokerBacked) {
+    if (trade.brokerReconciliationRequired) {
+      throw new Error(
+        `Broker trade requires manual reconciliation before ledger closure (${trade.brokerReconciliationReason || "unresolved discrepancy"}).`
+      );
+    }
+    if (
+      (Array.isArray(trade.brokerChildOrderIds) && trade.brokerChildOrderIds.length > 0) ||
+      (Array.isArray(trade.brokerUnresolvedChildOrderIds) &&
+        trade.brokerUnresolvedChildOrderIds.length > 0)
+    ) {
+      throw new Error(
+        "Active or unresolved protective broker orders must reach terminal confirmation before ledger closure."
+      );
+    }
+    if (trade.brokerClosing && !trade.brokerExitOrderId && trade.brokerExitClientOrderId) {
+      throw new Error(
+        "Ambiguous broker exit submission must be reconciled before ledger closure."
+      );
+    }
+    if (trade.brokerStatus !== "CLOSED") {
+      throw new Error("Broker exit must be confirmed before moving the trade to the ledger.");
+    }
+    if (
+      typeof trade.brokerFillPrice !== "number" ||
+      !Number.isFinite(trade.brokerFillPrice) ||
+      trade.brokerFillPrice <= 0 ||
+      typeof trade.entryPrice !== "number" ||
+      !Number.isFinite(trade.entryPrice) ||
+      trade.entryPrice <= 0
+    ) {
+      throw new Error(
+        "Authoritative broker entry fill price is required before finalizing ledger entry."
+      );
+    }
+    if (
+      typeof input.exitPrice !== "number" ||
+      !Number.isFinite(input.exitPrice) ||
+      input.exitPrice <= 0 ||
+      typeof trade.brokerExitFillPrice !== "number" ||
+      !Number.isFinite(trade.brokerExitFillPrice) ||
+      trade.brokerExitFillPrice <= 0
+    ) {
+      throw new Error(
+        "Authoritative broker exit fill price is required before finalizing ledger entry."
+      );
+    }
   }
-  const exitPrice = input.exitPrice ?? trade.currentPrice ?? null;
+
+  const exitPrice = isBrokerBacked ? (input.exitPrice as number) : (input.exitPrice ?? trade.currentPrice ?? null);
   const profit = calculatePaperTradeProfit(trade, exitPrice);
+  const resolvedOutcome: "Win" | "Loss" =
+    profit.profitLoss !== null ? (profit.profitLoss >= 0 ? "Win" : "Loss") : outcome;
+  const resolvedStopLossHit = input.stopLossHit ?? trade.stopLossHit;
   const closedAt = new Date().toISOString();
+  const originalLedgerSnapshot: BrokerLedgerOriginalSnapshot | undefined = isBrokerBacked
+    ? {
+        finalizedAt: closedAt,
+        quantity: trade.quantity ?? null,
+        entryPrice: trade.entryPrice ?? null,
+        exitPrice,
+        fees: trade.fees ?? 0,
+        profitLoss: profit.profitLoss,
+        profitLossPercent: profit.profitLossPercent,
+        outcome: resolvedOutcome,
+        brokerCumulativeExitQty: trade.brokerCumulativeExitQty,
+        brokerExitFills: trade.brokerExitFills
+          ? (JSON.parse(JSON.stringify(trade.brokerExitFills)) as Record<
+              string,
+              BrokerExitFillRecord
+            >)
+          : undefined,
+      }
+    : undefined;
 
   const ledgerEntry: LedgerEntry = {
     ...trade,
@@ -710,11 +991,23 @@ export async function closeTradeEntry(
     profitLoss: profit.profitLoss,
     pnl: profit.profitLoss,
     profitLossPercent: profit.profitLossPercent,
-    outcome,
-    lossReason: outcome === "Loss" ? buildLossReason(trade) : undefined,
-    stopLossHit: trade.stopLossHit,
+    outcome: resolvedOutcome,
+    lossReason: resolvedOutcome === "Loss" ? buildLossReason({ ...trade, stopLossHit: resolvedStopLossHit }) : undefined,
+    stopLossHit: resolvedStopLossHit,
     timeInTrade: calculateTimeInTrade(trade.entryDate, closedAt),
     notes: input.notes ?? trade.notes,
+    ...(isBrokerBacked
+      ? {
+          brokerReconciliationStatus: "RECONCILED" as const,
+          brokerOriginalLedgerSnapshot: originalLedgerSnapshot,
+          ...(trade.brokerEntryEvidenceUpdatedAt ?? trade.brokerFilledAt
+            ? {
+                brokerEntryEvidenceUpdatedAt:
+                  trade.brokerEntryEvidenceUpdatedAt ?? trade.brokerFilledAt ?? null,
+              }
+            : {}),
+        }
+      : {}),
     updatedAt: closedAt,
   };
 
@@ -734,27 +1027,36 @@ export async function cancelUnfilledBrokerOrder(id: string): Promise<LedgerEntry
   const row = await db.tradeLifecycleEntry.findUnique({ where: { id } });
   if (!row || row.kind !== KIND_PAPER_TRADE) return null;
   const trade = normalizeTradeEntry(parsePayload<TradeEntry>(row.payloadJson));
-  if (trade.brokerStatus !== "CANCELED" || (trade.brokerFilledQty ?? 0) > 0) {
-    throw new Error("Only a confirmed unfilled canceled order can be archived.");
+  const isCanceledUnfilled = trade.brokerStatus === "CANCELED" && (trade.brokerFilledQty ?? 0) === 0;
+  const isRejectedUnfilled = trade.brokerStatus === "REJECTED" && (trade.brokerFilledQty ?? 0) === 0;
+  if (!isCanceledUnfilled && !isRejectedUnfilled) {
+    throw new Error("Only a confirmed unfilled canceled or rejected order can be archived.");
   }
   const now = new Date().toISOString();
   const ledgerEntry: LedgerEntry = {
     ...trade,
     ledgerId: randomUUID(),
-    recordType: "Canceled Order",
+    recordType: isRejectedUnfilled ? "Rejected Order" : "Canceled Order",
     exitDate: now,
     closedAt: now,
     exitPrice: null,
     profitLoss: null,
     pnl: null,
     profitLossPercent: null,
+    outcome: undefined,
+    notes:
+      isRejectedUnfilled && trade.brokerRejectionReason
+        ? [trade.notes, `Broker entry order rejected: ${trade.brokerRejectionReason}`]
+            .filter(Boolean)
+            .join(" | ")
+        : trade.notes,
     updatedAt: now,
   };
   await db.$transaction(async (tx) => {
     const removed = await tx.tradeLifecycleEntry.deleteMany({
       where: { id, kind: KIND_PAPER_TRADE, updatedAt: row.updatedAt },
     });
-    if (removed.count !== 1) throw new Error("Order changed during cancellation transition.");
+    if (removed.count !== 1) throw new Error("Order changed during terminal order archival.");
     await tx.tradeLifecycleEntry.create({ data: lifecycleRowInput(KIND_LEDGER, ledgerEntry) });
   });
   return ledgerEntry;
@@ -863,14 +1165,27 @@ function normalizeStoredEntry(entry: WatchlistEntry): WatchlistEntry {
 
 function normalizeTradeEntry(entry: TradeEntry): TradeEntry {
   const normalized = normalizeStoredEntry(entry);
+  const isBrokerBacked = Boolean(entry.brokerOrderId || entry.brokerProvider);
   const trade = {
     ...normalized,
     ...entry,
     status: "Triggered" as const,
-    entryDate: entry.entryDate ?? normalized.updatedAt,
-    entryPrice: typeof entry.entryPrice === "number" ? entry.entryPrice : normalized.startPrice,
-    currentPrice: typeof entry.currentPrice === "number" ? entry.currentPrice : normalized.startPrice,
-    quantity: typeof entry.quantity === "number" ? entry.quantity : 1,
+    entryDate: isBrokerBacked
+      ? (entry.entryDate ?? null)
+      : (entry.entryDate ?? normalized.updatedAt),
+    entryPrice: isBrokerBacked
+      ? (typeof entry.entryPrice === "number" && Number.isFinite(entry.entryPrice) && entry.entryPrice > 0
+          ? entry.entryPrice
+          : null)
+      : (typeof entry.entryPrice === "number" ? entry.entryPrice : normalized.startPrice),
+    currentPrice: isBrokerBacked
+      ? (typeof entry.currentPrice === "number" && Number.isFinite(entry.currentPrice) && entry.currentPrice > 0
+          ? entry.currentPrice
+          : null)
+      : (typeof entry.currentPrice === "number" ? entry.currentPrice : normalized.startPrice),
+    quantity: isBrokerBacked
+      ? (typeof entry.quantity === "number" && Number.isFinite(entry.quantity) ? entry.quantity : 0)
+      : (typeof entry.quantity === "number" ? entry.quantity : 1),
     stopLoss: typeof entry.stopLoss === "number" ? entry.stopLoss : normalized.stopLoss ?? null,
     takeProfit: typeof entry.takeProfit === "number" ? entry.takeProfit : normalized.takeProfit ?? null,
     fees: typeof entry.fees === "number" ? entry.fees : 0,
@@ -994,7 +1309,12 @@ export function isStopLossHit(trade: TradeEntry, price?: number | null) {
   return isShort ? price >= trade.stopLoss : price <= trade.stopLoss;
 }
 
-export function buildLossReason(trade: TradeEntry) {
+export function buildLossReason(trade: {
+  riskRewardRatio?: number | null;
+  volumeConfirmation?: boolean | null;
+  confidenceScore?: number | null;
+  stopLossHit?: boolean;
+}) {
   if (typeof trade.riskRewardRatio === "number" && trade.riskRewardRatio < 2) {
     return "Poor risk/reward setup";
   }

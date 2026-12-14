@@ -9,6 +9,8 @@ export type ClosedTradeForCooldown = {
   exitDate?: string;
   closedAt?: string;
   updatedAt?: string;
+  brokerReconciliationRequired?: boolean;
+  brokerReconciliationStatus?: "RECONCILED" | "DISPUTED";
 };
 
 export type TradeGateCandidate = {
@@ -127,6 +129,8 @@ export function isTickerOnCooldown(
   const latestClosedTrade = closedTrades
     .filter(
       (trade) =>
+        trade.brokerReconciliationRequired !== true &&
+        trade.brokerReconciliationStatus !== "DISPUTED" &&
         (trade.outcome === "Win" || trade.outcome === "Loss") &&
         canonicalCooldownSymbol(trade.symbol) === normalizedSymbol
     )

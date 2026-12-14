@@ -84,12 +84,14 @@ def test_transport_errors_redact_headers_and_unlabelled_configured_keys(monkeypa
     monkeypatch.setenv("GOOGLE_API_KEY", "alternate-secret")
     error = requests.ConnectionError(
         "X-Goog-Api-Key: header-secret\n"
-        "{'x-api-key': 'quoted-secret'} configured-secret alternate-secret"
+        "{'x-api-key': 'quoted-secret'} Authorization: Basic dXNlcjpwYXNz "
+        "Authorization: raw-auth-secret configured-secret alternate-secret"
     )
     with patch("providers.requests.post", side_effect=error), pytest.raises(HTTPException) as exc:
         server.analyze_structured_prompt("prompt", provider="google", model="gemini-test")
     assert exc.value.status_code == 502
     assert "secret" not in exc.value.detail
+    assert "dXNlcjpwYXNz" not in exc.value.detail
     assert "[REDACTED]" in exc.value.detail
 
 

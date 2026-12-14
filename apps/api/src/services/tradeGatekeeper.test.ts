@@ -233,3 +233,44 @@ test("evaluateTradeGate rejects neutral or non-directional setups", () => {
   assert(neutral.reasons.some((reason) => reason.toLowerCase().includes("neutral")));
   assert.equal(neutral.checklist.find((item) => item.id === "direction")?.passed, false);
 });
+
+test("isTickerOnCooldown excludes disputed broker ledger records from cooldown calculations", () => {
+  const now = new Date("2026-07-07T12:00:00.000Z");
+
+  // A disputed record with a Loss outcome must NOT fabricate a cooldown.
+  assert.equal(
+    isTickerOnCooldown(
+      "NVDA",
+      [
+        {
+          symbol: "NVDA",
+          outcome: "Loss",
+          closedAt: "2026-07-07T11:00:00.000Z",
+          brokerReconciliationRequired: true,
+          brokerReconciliationStatus: "DISPUTED",
+        },
+      ],
+      now
+    ),
+    false
+  );
+
+  // A newer disputed record (even if it carried a Win outcome) must NOT clear a prior real Loss cooldown.
+  assert.equal(
+    isTickerOnCooldown(
+      "NVDA",
+      [
+        { symbol: "NVDA", outcome: "Loss", closedAt: "2026-07-07T02:00:00.000Z" },
+        {
+          symbol: "NVDA",
+          outcome: "Win",
+          closedAt: "2026-07-07T11:00:00.000Z",
+          brokerReconciliationRequired: true,
+          brokerReconciliationStatus: "DISPUTED",
+        },
+      ],
+      now
+    ),
+    true
+  );
+});

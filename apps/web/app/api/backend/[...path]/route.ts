@@ -3,25 +3,29 @@ import { NextRequest } from "next/server";
 import { executeProxyRequest } from "./proxyHelpers";
 
 type RouteContext = {
-  params: {
+  params: Promise<{
     path: string[];
-  };
+  }>;
 };
 
 export async function GET(request: NextRequest, context: RouteContext) {
-  return proxyRequest(request, context.params.path);
+  const { path } = await context.params;
+  return proxyRequest(request, path);
 }
 
 export async function POST(request: NextRequest, context: RouteContext) {
-  return proxyRequest(request, context.params.path);
+  const { path } = await context.params;
+  return proxyRequest(request, path);
 }
 
 export async function PATCH(request: NextRequest, context: RouteContext) {
-  return proxyRequest(request, context.params.path);
+  const { path } = await context.params;
+  return proxyRequest(request, path);
 }
 
 export async function DELETE(request: NextRequest, context: RouteContext) {
-  return proxyRequest(request, context.params.path);
+  const { path } = await context.params;
+  return proxyRequest(request, path);
 }
 
 async function proxyRequest(request: NextRequest, path: string[]) {

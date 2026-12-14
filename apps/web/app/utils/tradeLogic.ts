@@ -257,7 +257,12 @@ export function formatHoldingDuration(minutes: number): string {
 }
 
 export function getTrustLedgerInsights(entries: LedgerEntry[]): TrustLedgerInsights {
-  const closedTrades = entries.filter((entry) => entry.recordType === 'Closed Trade');
+  const closedTrades = entries.filter(
+    (entry) =>
+      entry.recordType === 'Closed Trade' &&
+      entry.brokerReconciliationRequired !== true &&
+      entry.brokerReconciliationStatus !== 'DISPUTED'
+  );
   const wins = closedTrades.filter((entry) => entry.outcome === 'Win');
   const losses = closedTrades.filter((entry) => entry.outcome === 'Loss');
   const winAmounts = wins.map((entry) => entry.profitLoss ?? entry.pnl ?? 0);

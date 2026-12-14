@@ -1,5 +1,5 @@
 import { asyncHandler } from "../middleware/asyncHandler";
-import { Router } from "express";
+import { Router, type ErrorRequestHandler } from "express";
 import {
   clearLedgerEntries,
   deleteLedgerEntry,
@@ -13,8 +13,10 @@ import {
   skipPendingWatchlistConfirmation,
   updatePaperTradeEntry,
   upsertWatchlistEntry,
+  WatchlistConflictError,
 } from "../services/watchlist";
 import { closeBrokerTrade } from "../services/brokers/brokerManager";
+import { BrokerRejectionError } from "../services/brokers/types";
 import {
   normalizeTimeHorizon,
   normalizeWatchlistStatus,
@@ -273,5 +275,25 @@ router.delete("/trust-ledger", asyncHandler(async (_req, res) => {
 
   return res.json({ deletedCount });
 }));
+
+const watchlistErrorHandler: ErrorRequestHandler = (error, _req, res, next) => {
+  if (error instanceof WatchlistConflictError) {
+    res.status(409).json({
+      error: error.code,
+      message: error.message,
+    });
+    return;
+  }
+  if (error instanceof BrokerRejectionError) {
+    res.status(400).json({
+      error: error.code,
+      message: error.message,
+    });
+    return;
+  }
+  next(error);
+};
+
+router.use(watchlistErrorHandler);
 
 export default router;

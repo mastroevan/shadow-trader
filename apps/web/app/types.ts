@@ -280,6 +280,10 @@ export type LedgerEntry = SavedWatchlistEntry & {
   stopLossHit?: boolean;
   timeInTrade?: string;
   notes?: string;
+  brokerReconciliationRequired?: boolean;
+  brokerReconciliationReason?: string;
+  brokerReconciliationStatus?: 'RECONCILED' | 'DISPUTED';
+  brokerOverfillQty?: number;
 };
 
 export type EquityPoint = {

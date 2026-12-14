@@ -64,7 +64,7 @@ SAFE_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 SECRET_QUERY_RE = re.compile(r"([?&](?:key|api_key|token)=)[^&\s'\"]+", re.IGNORECASE)
 BEARER_TOKEN_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/\-=]+", re.IGNORECASE)
 SECRET_HEADER_RE = re.compile(
-    r"""(\b(?:x-goog-api-key|x-api-key|x-finnhub-token|x-agent-key)["']?\s*[:=]\s*["']?)[^"'\s,}]+""",
+    r"""(\b(?:x-goog-api-key|x-api-key|x-finnhub-token|x-agent-key|authorization)["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic)\s+)?)[^"'\s,}]+""",
     re.IGNORECASE,
 )
 

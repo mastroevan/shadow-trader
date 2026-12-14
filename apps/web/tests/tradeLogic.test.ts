@@ -244,5 +244,25 @@ describe('tradeLogic', () => {
       assert.ok(insights.sharpeRatio !== undefined);
       assert.ok(insights.sortinoRatio !== undefined);
     });
+
+    it('excludes disputed broker ledger records from performance metrics', () => {
+      const disputedEntry: LedgerEntry = {
+        ...entries[0],
+        id: '4',
+        ledgerId: 'l4',
+        symbol: 'AMD',
+        outcome: 'Win',
+        profitLoss: 9999,
+        brokerReconciliationRequired: true,
+        brokerReconciliationStatus: 'DISPUTED',
+        brokerOverfillQty: 3,
+      };
+      const insights = getTrustLedgerInsights([...entries, disputedEntry]);
+
+      assert.equal(insights.totalWins, 1);
+      assert.equal(insights.totalLosses, 1);
+      assert.equal(insights.totalProfitLoss, 300);
+      assert.equal(insights.cumulativePnlCurve.length, 2);
+    });
   });
 });

@@ -112,14 +112,28 @@ export async function runTriggerAutomation(): Promise<AutomationRunResult> {
   for (const listedTrade of tradeEntries) {
     let trade = listedTrade;
     try {
-      if (trade.brokerOrderId &&
-          (trade.brokerStatus !== "FILLED" || trade.brokerExitOrderId || trade.brokerClosing)) {
+      if (
+        trade.brokerOrderId &&
+        (trade.brokerStatus !== "FILLED" ||
+          trade.brokerExitOrderId ||
+          trade.brokerClosing ||
+          (trade.brokerChildOrderIds?.length ?? 0) > 0)
+      ) {
         const reconciled = await syncBrokerTrade(trade.id);
         if (!reconciled || "recordType" in reconciled) continue;
         trade = reconciled;
       }
       if (listedTrade.brokerClosing && !listedTrade.brokerExitOrderId) continue;
-      if (trade.brokerClosing || trade.brokerExitOrderId || trade.brokerStatus === "SUBMITTED") continue;
+      if (
+        trade.brokerClosing ||
+        trade.brokerExitOrderId ||
+        trade.brokerReconciliationRequired ||
+        trade.brokerStatus === "SUBMITTED" ||
+        trade.brokerStatus === "REJECTED" ||
+        trade.brokerStatus === "CANCELED"
+      ) {
+        continue;
+      }
       const price = await getLatestPrice(trade.symbol);
       const marked = await updatePaperTradeEntry(trade.id, {
         currentPrice: price,

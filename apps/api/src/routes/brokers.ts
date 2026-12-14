@@ -6,6 +6,8 @@ import {
   getBrokerStatus,
   syncBrokerTrade,
 } from "../services/brokers/brokerManager";
+import { BrokerRejectionError } from "../services/brokers/types";
+import { WatchlistConflictError } from "../services/watchlist";
 import { parseNullableNumber, parseTradeQuantity } from "../services/watchlistFields";
 
 const router = Router();
@@ -57,6 +59,18 @@ router.post("/watchlist/:id/broker-execute", asyncHandler(async (req, res) => {
 
     return res.status(201).json(result);
   } catch (error) {
+    if (error instanceof WatchlistConflictError) {
+      return res.status(409).json({
+        error: error.code,
+        message: error.message,
+      });
+    }
+    if (error instanceof BrokerRejectionError) {
+      return res.status(400).json({
+        error: error.code,
+        message: error.message,
+      });
+    }
     console.error("Broker trade execution failed:", error);
     return res.status(500).json({
       error: "BROKER_EXECUTION_FAILED",
@@ -76,6 +90,18 @@ router.post("/trade-list/:id/broker-sync", asyncHandler(async (req, res) => {
     }
     return res.json({ entry: trade });
   } catch (error) {
+    if (error instanceof WatchlistConflictError) {
+      return res.status(409).json({
+        error: error.code,
+        message: error.message,
+      });
+    }
+    if (error instanceof BrokerRejectionError) {
+      return res.status(400).json({
+        error: error.code,
+        message: error.message,
+      });
+    }
     console.error("Broker trade sync failed:", error);
     return res.status(500).json({
       error: "BROKER_SYNC_FAILED",
@@ -110,6 +136,18 @@ router.post("/trade-list/:id/broker-close", asyncHandler(async (req, res) => {
     if (!("recordType" in entry)) return res.status(202).json({ entry, pending: true });
     return res.json({ entry });
   } catch (error) {
+    if (error instanceof WatchlistConflictError) {
+      return res.status(409).json({
+        error: error.code,
+        message: error.message,
+      });
+    }
+    if (error instanceof BrokerRejectionError) {
+      return res.status(400).json({
+        error: error.code,
+        message: error.message,
+      });
+    }
     console.error("Broker close failed:", error);
     return res.status(500).json({
       error: "BROKER_CLOSE_FAILED",

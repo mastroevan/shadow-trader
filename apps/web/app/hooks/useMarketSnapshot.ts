@@ -21,7 +21,13 @@ export function useMarketSnapshot({
   const [streamError, setStreamError] = useState<string | null>(null);
 
   const onSnapshotRef = useRef(onSnapshot);
-  onSnapshotRef.current = onSnapshot;
+  useEffect(() => {
+    onSnapshotRef.current = onSnapshot;
+  }, [onSnapshot]);
+
+  const assetClass = instrument?.assetClass;
+  const exchange = instrument?.exchange;
+  const timeframe = instrument?.timeframe;
 
   const refreshMarketSnapshot = useCallback(async () => {
     if (!symbol) return;
@@ -35,9 +41,9 @@ export function useMarketSnapshot({
         },
         body: JSON.stringify({
           symbol,
-          assetClass: instrument?.assetClass,
-          exchange: instrument?.exchange,
-          timeframe: instrument?.timeframe,
+          assetClass,
+          exchange,
+          timeframe,
         }),
       });
 
@@ -51,20 +57,19 @@ export function useMarketSnapshot({
     } finally {
       setLivePolling(false);
     }
-  }, [symbol, instrument?.assetClass, instrument?.exchange, instrument?.timeframe]);
+  }, [symbol, assetClass, exchange, timeframe]);
 
   // Connect to SSE stream
   useEffect(() => {
     if (!enabled || !symbol) {
-      setIsStreaming(false);
       return;
     }
 
     const params = new URLSearchParams({
       symbol,
-      ...(instrument?.assetClass ? { assetClass: instrument.assetClass } : {}),
-      ...(instrument?.exchange ? { exchange: instrument.exchange } : {}),
-      ...(instrument?.timeframe ? { timeframe: instrument.timeframe } : {}),
+      ...(assetClass ? { assetClass } : {}),
+      ...(exchange ? { exchange } : {}),
+      ...(timeframe ? { timeframe } : {}),
     });
 
     const streamUrl = `${API_BASE_URL}/market/stream?${params.toString()}`;
@@ -103,7 +108,6 @@ export function useMarketSnapshot({
       };
     } catch {
       // EventSource failed to instantiate, fallback to interval
-      setIsStreaming(false);
       fallbackInterval = window.setInterval(() => {
         void refreshMarketSnapshot();
       }, LIVE_POLL_INTERVAL_MS);
@@ -114,12 +118,12 @@ export function useMarketSnapshot({
       if (fallbackInterval) window.clearInterval(fallbackInterval);
       setIsStreaming(false);
     };
-  }, [symbol, instrument?.assetClass, instrument?.exchange, instrument?.timeframe, enabled, refreshMarketSnapshot]);
+  }, [symbol, assetClass, exchange, timeframe, enabled, refreshMarketSnapshot]);
 
   return {
     lastLiveRefresh,
     livePolling,
-    isStreaming,
+    isStreaming: Boolean(enabled && symbol) && isStreaming,
     streamError,
     refreshMarketSnapshot,
   };
