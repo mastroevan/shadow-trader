@@ -331,21 +331,15 @@ function isPositiveNumber(value: unknown): value is number {
 }
 
 export function parseDirection(direction?: string | null): "long" | "short" | null {
-  if (direction === undefined || direction === null) {
-    return "long";
+  if (typeof direction !== "string") return null;
+  switch (direction.trim().toUpperCase()) {
+    case "BULLISH":
+    case "LONG":
+      return "long";
+    case "BEARISH":
+    case "SHORT":
+      return "short";
+    default:
+      return null;
   }
-
-  const normalized = direction.trim().toUpperCase();
-  if (
-    !normalized ||
-    normalized === "NEUTRAL" ||
-    normalized === "FLAT" ||
-    normalized === "HOLD" ||
-    normalized === "NONE" ||
-    normalized === "AVOID"
-  ) {
-    return null;
-  }
-
-  return normalized.includes("BEAR") || normalized.includes("SHORT") ? "short" : "long";
 }

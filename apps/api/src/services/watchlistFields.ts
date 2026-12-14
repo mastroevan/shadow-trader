@@ -23,6 +23,15 @@ export function parseNullableNumber(value: unknown): number | null {
   return null;
 }
 
+// Only omission requests automatic sizing. Explicit invalid values must never default.
+export function parseTradeQuantity(value: unknown): number | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value === "string" && !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) {
+    return null;
+  }
+  return parseNullableNumber(value);
+}
+
 export function normalizeTimeHorizon(value: unknown): string {
   const horizon = String(value ?? "").trim().toUpperCase();
 

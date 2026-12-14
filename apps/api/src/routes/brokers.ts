@@ -6,7 +6,7 @@ import {
   getBrokerStatus,
   syncBrokerTrade,
 } from "../services/brokers/brokerManager";
-import { parseNullableNumber } from "../services/watchlistFields";
+import { parseNullableNumber, parseTradeQuantity } from "../services/watchlistFields";
 
 const router = Router();
 
@@ -25,10 +25,14 @@ router.get("/brokers/status", asyncHandler(async (_req, res) => {
 
 router.post("/watchlist/:id/broker-execute", asyncHandler(async (req, res) => {
   try {
+    const quantity = parseTradeQuantity(req.body.quantity);
+    if (quantity === null) {
+      return res.status(400).json({ error: "INVALID_QUANTITY", message: "Quantity must be a finite number." });
+    }
     const result = await executeBrokerTrade(req.params.id, {
       broker: req.body.broker,
       executionMode: req.body.executionMode,
-      quantity: parseNullableNumber(req.body.quantity) ?? undefined,
+      quantity,
       entryPrice: parseNullableNumber(req.body.entryPrice) ?? undefined,
       stopLoss: parseNullableNumber(req.body.stopLoss) ?? undefined,
       takeProfit: parseNullableNumber(req.body.takeProfit) ?? undefined,

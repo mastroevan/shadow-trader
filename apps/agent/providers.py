@@ -62,7 +62,11 @@ def get_available_providers() -> list[dict[str, Any]]:
 
 SAFE_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 SECRET_QUERY_RE = re.compile(r"([?&](?:key|api_key|token)=)[^&\s'\"]+", re.IGNORECASE)
-BEARER_TOKEN_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE)
+BEARER_TOKEN_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/\-=]+", re.IGNORECASE)
+SECRET_HEADER_RE = re.compile(
+    r"""(\b(?:x-goog-api-key|x-api-key|x-finnhub-token|x-agent-key)["']?\s*[:=]\s*["']?)[^"'\s,}]+""",
+    re.IGNORECASE,
+)
 
 
 def validate_model_name(model: str) -> str:
@@ -73,9 +77,25 @@ def validate_model_name(model: str) -> str:
 
 
 def sanitize_error_text(text: str) -> str:
+    keys = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+            "FINNHUB_API_KEY", "AGENT_INTERNAL_KEY")
+    for secret in sorted(filter(None, map(os.getenv, keys)), key=len, reverse=True):
+        text = text.replace(secret, "[REDACTED]")
     redacted = SECRET_QUERY_RE.sub(r"\1[REDACTED]", text)
+    redacted = SECRET_HEADER_RE.sub(r"\1[REDACTED]", redacted)
     redacted = BEARER_TOKEN_RE.sub(r"\1[REDACTED]", redacted)
     return redacted
+
+
+def provider_http_error(provider: str, status: int) -> RuntimeError:
+    # Provider bodies can echo credentials. Keep only safe fallback diagnostics.
+    reason = {
+        401: "invalid credentials",
+        403: "credentials lack access",
+        402: "billing required",
+        429: "quota or rate limit exceeded",
+    }.get(status, "upstream error")
+    return RuntimeError(f"{provider} request failed ({status}): {reason}")
 
 
 def resolve_provider_and_model(
@@ -149,7 +169,7 @@ def _call_openai(model: str, prompt: str, system_prompt: str, timeout: float) ->
         timeout=timeout,
     )
     if not response.ok:
-        raise RuntimeError(f"OpenAI request failed ({response.status_code}): {response.text[:500]}")
+        raise provider_http_error("OpenAI", response.status_code)
 
     payload = response.json()
     return payload["choices"][0]["message"]["content"]
@@ -179,7 +199,7 @@ def _call_anthropic(model: str, prompt: str, system_prompt: str, timeout: float)
         timeout=timeout,
     )
     if not response.ok:
-        raise RuntimeError(f"Anthropic request failed ({response.status_code}): {response.text[:500]}")
+        raise provider_http_error("Anthropic", response.status_code)
 
     payload = response.json()
     content_blocks = payload.get("content", [])
@@ -218,9 +238,7 @@ def _call_google_gemini(model: str, prompt: str, system_prompt: str, timeout: fl
         timeout=timeout,
     )
     if not response.ok:
-        raise RuntimeError(
-            f"Google Gemini request failed ({response.status_code}): {sanitize_error_text(response.text[:500])}"
-        )
+        raise provider_http_error("Google Gemini", response.status_code)
 
     payload = response.json()
     candidates = payload.get("candidates", [])

@@ -19,6 +19,7 @@ import {
   normalizeTimeHorizon,
   normalizeWatchlistStatus,
   parseNullableNumber,
+  parseTradeQuantity,
   isWatchlistStatus,
 } from "../services/watchlistFields";
 
@@ -54,7 +55,7 @@ router.post("/watchlist", asyncHandler(async (req, res) => {
 
   const { entry, created } = await upsertWatchlistEntry({
     symbol,
-    direction: String(req.body.direction ?? "NEUTRAL"),
+    direction: typeof req.body.direction === "string" ? req.body.direction : "NEUTRAL",
     suggestedAction: String(req.body.suggestedAction ?? "WATCH"),
     confidenceScore:
       typeof req.body.confidenceScore === "number"
@@ -139,9 +140,13 @@ router.patch("/watchlist/:id/status", asyncHandler(async (req, res) => {
 }));
 
 router.post("/watchlist/:id/paper-trade", asyncHandler(async (req, res) => {
+  const quantity = parseTradeQuantity(req.body.quantity);
+  if (quantity === null) {
+    return res.status(400).json({ error: "INVALID_QUANTITY", message: "Quantity must be a finite number." });
+  }
   const move = await openPaperTradeEntry(req.params.id, {
     entryPrice: parseNullableNumber(req.body.entryPrice),
-    quantity: parseNullableNumber(req.body.quantity),
+    quantity,
     stopLoss: parseNullableNumber(req.body.stopLoss),
     takeProfit: parseNullableNumber(req.body.takeProfit),
     fees: parseNullableNumber(req.body.fees),

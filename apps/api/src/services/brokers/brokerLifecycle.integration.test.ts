@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import test from "node:test";
+import express from "express";
+import brokersRouter from "../../routes/brokers";
+import watchlistRouter from "../../routes/watchlist";
 import { getDb } from "../db";
 import { closeBrokerTrade, executeBrokerTrade, getBrokerConnector, syncBrokerTrade } from "./brokerManager";
 import type { BrokerOrderResponse } from "./types";
@@ -31,6 +35,51 @@ async function seedWatchlist(id: string) {
     data: { id, kind: "WATCHLIST", symbol: "NVDA", status: "Watching", payloadJson: JSON.stringify(entry), createdAt: now, updatedAt: now },
   });
 }
+
+test("invalid quantities cannot silently open a full-sized trade through either HTTP route", { skip: !process.env.TEST_DATABASE_URL }, async (t) => {
+  process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+  const id = randomUUID();
+  const submit = t.mock.method(getBrokerConnector("ALPACA"), "submitOrder", async () => {
+    throw new Error("Unexpected broker submission");
+  });
+  const app = express();
+  app.use(express.json(), watchlistRouter, brokersRouter);
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const post = (route: string, quantity: unknown) =>
+    fetch(`http://127.0.0.1:${address.port}/watchlist/${id}/${route}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ quantity }),
+    });
+  const rows = (await getDb()).tradeLifecycleEntry;
+  try {
+    await seedWatchlist(id);
+    for (const route of ["paper-trade", "broker-execute"]) {
+      for (const quantity of ["abc", "", " ", null, false, [], {}, "Infinity", "1e999", "0x10"]) {
+        const response = await post(route, quantity);
+        assert.equal(response.status, 400, `${route}: ${JSON.stringify(quantity)}`);
+        assert.equal((await response.json() as { error: string }).error, "INVALID_QUANTITY");
+      }
+      for (const quantity of [0, -1, 21]) {
+        const response = await post(route, quantity);
+        assert.equal(response.status, 422);
+        assert.equal((await response.json() as { error: string }).error, "RISK_GATE_REJECTED");
+      }
+    }
+    assert.equal(submit.mock.callCount(), 0);
+    assert.equal((await rows.findUnique({ where: { id } }))?.kind, "WATCHLIST");
+    const valid = await post("paper-trade", "2");
+    assert.equal(valid.status, 201);
+    const body = await valid.json() as { entry: { quantity: number } };
+    assert.equal(body.entry.quantity, 2);
+  } finally {
+    await rows.deleteMany({ where: { id } });
+  }
+});
 
 test("broker entry, partial fill, final fill, and exit reconcile before ledger movement", { skip: !process.env.TEST_DATABASE_URL }, async (t) => {
   process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;

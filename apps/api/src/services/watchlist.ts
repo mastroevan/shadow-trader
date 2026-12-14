@@ -292,7 +292,7 @@ export async function upsertWatchlistEntry(
 
 export type PaperTradeTransitionInput = {
   entryPrice?: number | null;
-  quantity?: number | null;
+  quantity?: number;
   stopLoss?: number | null;
   takeProfit?: number | null;
   fees?: number | null;
@@ -340,7 +340,6 @@ export function validatePaperTradeTransition(
 
   if (
     input.quantity !== undefined &&
-    input.quantity !== null &&
     (!Number.isFinite(input.quantity) ||
       input.quantity <= 0 ||
       input.quantity > evaluation.calculated.positionSize)

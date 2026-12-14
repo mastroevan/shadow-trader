@@ -32,6 +32,7 @@ test("calculatePositionSize sizes from max dollar risk", () => {
 test("evaluateTradeGate approves crypto setups with fractional size", () => {
   const result = evaluateTradeGate({
     symbol: "BTC/USD",
+    direction: "BULLISH",
     entryPrice: 65_000,
     stopLoss: 64_000,
     takeProfit: 68_000,
@@ -48,6 +49,7 @@ test("evaluateTradeGate approves crypto setups with fractional size", () => {
 test("evaluateTradeGate approves only validated candidates", () => {
   const result = evaluateTradeGate({
     symbol: "NVDA",
+    direction: "LONG",
     entryPrice: 100,
     stopLoss: 95,
     takeProfit: 112,
@@ -101,12 +103,33 @@ test("isTickerOnCooldown only flags recent losses", () => {
 
 const passingCandidate = {
   symbol: "NVDA",
+  direction: "BULLISH",
   entryPrice: 100,
   stopLoss: 95,
   takeProfit: 112,
   confidenceScore: 0.8,
   trendStrength: 0.8,
 };
+
+test("the gate rejects missing, unknown and ambiguous directions even with aligned prices", () => {
+  for (const direction of [undefined, null, " ", "UNKNOWN", "NOT LONG", "BULLISH/BEARISH", "SHORTISH"]) {
+    const short = direction === "SHORTISH" || direction === "BULLISH/BEARISH";
+    const result = evaluateTradeGate({
+      ...passingCandidate, direction, volumeConfirmation: true,
+      stopLoss: short ? 105 : 95, takeProfit: short ? 88 : 112,
+    });
+    assert.equal(result.approved, false, String(direction));
+    assert.equal(result.checklist.find(item => item.id === "direction")?.passed, false);
+  }
+});
+
+test("the gate accepts explicit short directions with matching stops and targets", () => {
+  for (const direction of [" short ", "BEARISH"]) {
+    assert.equal(evaluateTradeGate({
+      ...passingCandidate, direction, volumeConfirmation: true, stopLoss: 105, takeProfit: 88,
+    }).approved, true);
+  }
+});
 
 function withConfig<K extends keyof typeof tradeRiskConfig>(key: K, value: number, fn: () => void) {
   const previous = tradeRiskConfig[key];

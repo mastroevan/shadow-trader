@@ -79,6 +79,36 @@ def test_error_sanitization_redacts_query_keys_and_bearer_tokens():
     assert "[REDACTED]" in detail
 
 
+def test_transport_errors_redact_headers_and_unlabelled_configured_keys(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "configured-secret")
+    monkeypatch.setenv("GOOGLE_API_KEY", "alternate-secret")
+    error = requests.ConnectionError(
+        "X-Goog-Api-Key: header-secret\n"
+        "{'x-api-key': 'quoted-secret'} configured-secret alternate-secret"
+    )
+    with patch("providers.requests.post", side_effect=error), pytest.raises(HTTPException) as exc:
+        server.analyze_structured_prompt("prompt", provider="google", model="gemini-test")
+    assert exc.value.status_code == 502
+    assert "secret" not in exc.value.detail
+    assert "[REDACTED]" in exc.value.detail
+
+
+@pytest.mark.parametrize("provider,env_name", [
+    ("google", "GEMINI_API_KEY"),
+    ("openai", "OPENAI_API_KEY"),
+    ("anthropic", "ANTHROPIC_API_KEY"),
+])
+def test_provider_failure_never_forwards_upstream_body(provider, env_name, monkeypatch):
+    monkeypatch.setenv(env_name, "configured-secret")
+    response = MagicMock(ok=False, status_code=429, text="private body x-goog-api-key: configured-secret")
+    with patch("providers.requests.post", return_value=response), pytest.raises(HTTPException) as exc:
+        server.analyze_structured_prompt("prompt", provider=provider, model="test-model")
+    assert exc.value.status_code == 502
+    assert "429" in exc.value.detail and "quota" in exc.value.detail
+    assert "private body" not in exc.value.detail
+    assert "configured-secret" not in exc.value.detail
+
+
 def test_get_company_news_uses_dynamic_utc_dates_and_header_auth():
     mock_resp = MagicMock()
     mock_resp.status_code = 200
