@@ -15,6 +15,7 @@ try:
         get_available_providers,
         resolve_provider_and_model,
         execute_llm_completion,
+        sanitize_error_text,
         SUPPORTED_PROVIDERS,
     )
 except ModuleNotFoundError:
@@ -23,6 +24,7 @@ except ModuleNotFoundError:
         get_available_providers,
         resolve_provider_and_model,
         execute_llm_completion,
+        sanitize_error_text,
         SUPPORTED_PROVIDERS,
     )
 
@@ -161,7 +163,7 @@ def analyze_trade(request: AnalyzeRequest):
     except Exception as error:
         raise HTTPException(
             status_code=500,
-            detail=f"Agent analysis failed ({provider}/{selected_model}): {str(error)}",
+            detail=f"Agent analysis failed ({provider}/{selected_model}): {sanitize_error_text(str(error))}",
         )
 
 
@@ -210,11 +212,12 @@ def compare_models(request: CompareRequest):
                 "thesis": validated,
             })
         except Exception as err:
+            error_text = err.detail if isinstance(err, HTTPException) else str(err)
             comparisons.append({
                 "provider": target.provider,
                 "model": target.model or "default",
                 "success": False,
-                "error": str(err),
+                "error": sanitize_error_text(str(error_text)),
             })
 
     # Calculate consensus metrics
@@ -302,7 +305,7 @@ def analyze_structured_prompt(prompt: str, provider: str = "openai", model: str 
     except Exception as error:
         raise HTTPException(
             status_code=502,
-            detail=f"{provider.capitalize()} analysis failed: {str(error)}",
+            detail=f"{provider.capitalize()} analysis failed: {sanitize_error_text(str(error))}",
         ) from error
 
     if not isinstance(content, str) or not content.strip():

@@ -13,13 +13,21 @@ function safeEqual(a: string, b: string) {
   return timingSafeEqual(digestA, digestB);
 }
 
+export function isDevResetAllowed(nodeEnv = process.env.NODE_ENV): boolean {
+  return nodeEnv === "development";
+}
+
 export function requireApiKey(req: Request, res: Response, next: NextFunction) {
   const configuredKey =
-    process.env.INTERNAL_API_KEY ?? process.env.SHADOW_TRADER_API_KEY;
+    process.env.INTERNAL_API_KEY?.trim() ||
+    process.env.SHADOW_TRADER_API_KEY?.trim() ||
+    "";
 
   if (!configuredKey) {
-    // Auth is a no-op only for local development; never serve production unauthenticated.
-    if (process.env.NODE_ENV === "production") {
+    // Allow unauthenticated access only in explicit local development or test runs.
+    const isLocalDevOrTest =
+      process.env.NODE_ENV === "development" || process.env.NODE_ENV === "test";
+    if (!isLocalDevOrTest) {
       return res.status(500).json({
         error: "MISSING_INTERNAL_API_KEY",
         message: "Server is missing INTERNAL_API_KEY.",

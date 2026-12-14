@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from langchain_core.tools import tool
 import os
 import requests
@@ -27,23 +28,53 @@ def get_company_news(ticker: str) -> dict:
             "note": "No FINNHUB_API_KEY found. Add one to .env to enable company news."
         }
 
+    now_utc = datetime.now(timezone.utc)
+    from_date = (now_utc - timedelta(days=14)).strftime("%Y-%m-%d")
+    to_date = now_utc.strftime("%Y-%m-%d")
+
     url = "https://finnhub.io/api/v1/company-news"
     params = {
         "symbol": ticker,
-        "from": "2026-06-01",
-        "to": "2026-07-02",
-        "token": api_key,
+        "from": from_date,
+        "to": to_date,
+    }
+    headers = {
+        "X-Finnhub-Token": api_key,
     }
 
-    response = requests.get(url, params=params, timeout=10)
+    try:
+        response = requests.get(url, params=params, headers=headers, timeout=10)
+    except requests.RequestException:
+        return {
+            "ticker": ticker,
+            "headlines": [],
+            "error": "Finnhub news request failed due to a network error.",
+        }
 
     if response.status_code != 200:
         return {
             "ticker": ticker,
+            "headlines": [],
             "error": f"Finnhub request failed with status {response.status_code}",
         }
 
-    articles = response.json()[:5]
+    try:
+        raw_articles = response.json()
+    except ValueError:
+        return {
+            "ticker": ticker,
+            "headlines": [],
+            "error": "Finnhub returned invalid JSON.",
+        }
+
+    if not isinstance(raw_articles, list):
+        return {
+            "ticker": ticker,
+            "headlines": [],
+            "error": "Finnhub returned an unexpected news payload.",
+        }
+
+    articles = [article for article in raw_articles if isinstance(article, dict)][:5]
 
     headlines = []
 

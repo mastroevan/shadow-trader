@@ -8,6 +8,7 @@ import {
 } from "./watchlistFields";
 import {
   evaluateTradeGate,
+  type ClosedTradeForCooldown,
   type GateStatus,
   type RiskGateCheckItem,
   type TradeGateEvaluation,
@@ -289,6 +290,97 @@ export async function upsertWatchlistEntry(
   return { entry: savedEntry, created };
 }
 
+export type PaperTradeTransitionInput = {
+  entryPrice?: number | null;
+  quantity?: number | null;
+  stopLoss?: number | null;
+  takeProfit?: number | null;
+  fees?: number | null;
+  slippage?: number | null;
+  notes?: string;
+};
+
+export function validatePaperTradeTransition(
+  storedEntry: WatchlistEntry,
+  input: PaperTradeTransitionInput,
+  closedTrades: ClosedTradeForCooldown[]
+): { entry: WatchlistEntry; evaluation: TradeGateEvaluation } | GateRejection {
+  const entryPrice =
+    input.entryPrice ??
+    storedEntry.triggerPrice ??
+    storedEntry.entryPrice ??
+    storedEntry.startPrice ??
+    parseFirstPriceLevel(storedEntry.entryZone) ??
+    parseFirstPriceLevel(storedEntry.entryTrigger);
+  const stopLoss =
+    input.stopLoss ??
+    storedEntry.stopLoss ??
+    parseFirstPriceLevel(storedEntry.stopLossTrigger);
+  const takeProfit =
+    input.takeProfit ??
+    storedEntry.takeProfit ??
+    parseFirstPriceLevel(storedEntry.takeProfitTrigger);
+
+  const evaluation = evaluateTradeGate({
+    symbol: storedEntry.symbol,
+    direction: storedEntry.direction,
+    entryPrice,
+    stopLoss,
+    takeProfit,
+    confidenceScore: storedEntry.confidenceScore,
+    volumeConfirmation: storedEntry.volumeConfirmation,
+    volumeRatio: storedEntry.volumeRatio,
+    trendStrength: storedEntry.trendStrength,
+    closedTrades,
+  });
+
+  if (!evaluation.approved) {
+    return { rejected: true, reasons: evaluation.reasons };
+  }
+
+  if (
+    input.quantity !== undefined &&
+    input.quantity !== null &&
+    (!Number.isFinite(input.quantity) ||
+      input.quantity <= 0 ||
+      input.quantity > evaluation.calculated.positionSize)
+  ) {
+    return {
+      rejected: true,
+      reasons: [
+        `Requested quantity must be greater than zero and no more than the risk-sized maximum of ${evaluation.calculated.positionSize} units.`,
+      ],
+    };
+  }
+
+  if (
+    (input.fees !== undefined && input.fees !== null && (!Number.isFinite(input.fees) || input.fees < 0)) ||
+    (input.slippage !== undefined && input.slippage !== null && (!Number.isFinite(input.slippage) || input.slippage < 0))
+  ) {
+    return {
+      rejected: true,
+      reasons: ["Fees and slippage must be non-negative numbers."],
+    };
+  }
+
+  return {
+    evaluation,
+    entry: {
+      ...storedEntry,
+      entryPrice,
+      stopLoss,
+      takeProfit,
+      riskRewardRatio: evaluation.calculated.riskRewardRatio,
+      positionSize: evaluation.calculated.positionSize,
+      maxDollarRisk: evaluation.calculated.maxDollarRisk,
+      riskPerShare: evaluation.calculated.riskPerShare,
+      gateStatus: "APPROVED",
+      gateReasons: [],
+      gateChecklist: evaluation.checklist,
+    },
+  };
+}
+
 export async function moveWatchlistEntry(
   id: string,
   status: WatchlistStatus
@@ -304,61 +396,30 @@ export async function moveWatchlistEntry(
 
   let previousEntry = normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson));
   if (status === "Triggered") {
-    if (!previousEntry.gateStatus) {
-      const ledgerEntries = await listLedgerEntries();
-      const entryPrice =
-        previousEntry.entryPrice ??
-        previousEntry.startPrice ??
-        parseFirstPriceLevel(previousEntry.entryZone) ??
-        parseFirstPriceLevel(previousEntry.entryTrigger);
-      const stopLoss = previousEntry.stopLoss ?? parseFirstPriceLevel(previousEntry.stopLossTrigger);
-      const takeProfit = previousEntry.takeProfit ?? parseFirstPriceLevel(previousEntry.takeProfitTrigger);
-      const gate = evaluateTradeGate({
-        symbol: previousEntry.symbol,
-        direction: previousEntry.direction,
-        entryPrice,
-        stopLoss,
-        takeProfit,
-        confidenceScore: previousEntry.confidenceScore,
-        volumeConfirmation: previousEntry.volumeConfirmation,
-        volumeRatio: previousEntry.volumeRatio,
-        trendStrength: previousEntry.trendStrength,
-        closedTrades: ledgerEntries,
-      });
-      previousEntry = {
-        ...previousEntry,
-        entryPrice,
-        stopLoss,
-        takeProfit,
-        riskRewardRatio: gate.calculated.riskRewardRatio,
-        positionSize: gate.calculated.positionSize,
-        maxDollarRisk: gate.calculated.maxDollarRisk,
-        riskPerShare: gate.calculated.riskPerShare,
-        gateStatus: gate.approved ? "APPROVED" : "REJECTED",
-        gateReasons: gate.reasons,
-      };
+    const ledgerEntries = await listLedgerEntries();
+    const validated = validatePaperTradeTransition(previousEntry, {}, ledgerEntries);
+    if ("rejected" in validated) {
+      return validated;
     }
-
-    if (previousEntry.gateStatus !== "APPROVED") {
-      return { rejected: true, reasons: previousEntry.gateReasons ?? ["Risk gate was not approved."] };
-    }
+    previousEntry = validated.entry;
   }
 
   const movedEntry = status === "Triggered"
     ? buildTradeEntry(previousEntry, {})
     : buildLedgerEntry(previousEntry, status);
 
-  await db.$transaction([
-    db.tradeLifecycleEntry.delete({
-      where: { id },
-    }),
-    db.tradeLifecycleEntry.create({
+  await db.$transaction(async (tx) => {
+    const removed = await tx.tradeLifecycleEntry.deleteMany({
+      where: { id, kind: KIND_WATCHLIST, updatedAt: row.updatedAt },
+    });
+    if (removed.count !== 1) throw new Error("Watchlist entry changed during status transition.");
+    await tx.tradeLifecycleEntry.create({
       data: lifecycleRowInput(
         status === "Triggered" ? KIND_PAPER_TRADE : KIND_LEDGER,
         movedEntry
       ),
-    }),
-  ]);
+    });
+  });
 
   return { entry: movedEntry, previousEntry };
 }
@@ -400,15 +461,7 @@ export async function clearLedgerEntries(): Promise<number> {
 
 export async function openPaperTradeEntry(
   id: string,
-  input: {
-    entryPrice?: number | null;
-    quantity?: number | null;
-    stopLoss?: number | null;
-    takeProfit?: number | null;
-    fees?: number | null;
-    slippage?: number | null;
-    notes?: string;
-  }
+  input: PaperTradeTransitionInput
 ): Promise<{ entry: TradeEntry; previousEntry: WatchlistEntry } | GateRejection | null> {
   const db = await getDb();
   const row = await db.tradeLifecycleEntry.findUnique({
@@ -417,55 +470,14 @@ export async function openPaperTradeEntry(
 
   if (!row || row.kind !== KIND_WATCHLIST) return null;
 
-  let storedEntry = normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson));
-  if (storedEntry.gateStatus !== "APPROVED") {
-    const ledgerEntries = await listLedgerEntries();
-    const entryPrice =
-      input.entryPrice ??
-      storedEntry.entryPrice ??
-      storedEntry.startPrice ??
-      parseFirstPriceLevel(storedEntry.entryZone) ??
-      parseFirstPriceLevel(storedEntry.entryTrigger);
-    const stopLoss =
-      input.stopLoss ??
-      storedEntry.stopLoss ??
-      parseFirstPriceLevel(storedEntry.stopLossTrigger);
-    const takeProfit =
-      input.takeProfit ??
-      storedEntry.takeProfit ??
-      parseFirstPriceLevel(storedEntry.takeProfitTrigger);
-    const gate = evaluateTradeGate({
-      symbol: storedEntry.symbol,
-      direction: storedEntry.direction,
-      entryPrice,
-      stopLoss,
-      takeProfit,
-      confidenceScore: storedEntry.confidenceScore,
-      volumeConfirmation: storedEntry.volumeConfirmation,
-      volumeRatio: storedEntry.volumeRatio,
-      trendStrength: storedEntry.trendStrength,
-      closedTrades: ledgerEntries,
-    });
-
-    if (!gate.approved) {
-      return { rejected: true, reasons: gate.reasons };
-    }
-
-    storedEntry = {
-      ...storedEntry,
-      entryPrice,
-      stopLoss,
-      takeProfit,
-      riskRewardRatio: gate.calculated.riskRewardRatio,
-      positionSize: gate.calculated.positionSize,
-      maxDollarRisk: gate.calculated.maxDollarRisk,
-      riskPerShare: gate.calculated.riskPerShare,
-      gateStatus: "APPROVED",
-      gateReasons: [],
-    };
+  const storedEntry = normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson));
+  const ledgerEntries = await listLedgerEntries();
+  const validated = validatePaperTradeTransition(storedEntry, input, ledgerEntries);
+  if ("rejected" in validated) {
+    return validated;
   }
 
-  const previousEntry = storedEntry;
+  const previousEntry = validated.entry;
   const trade = buildTradeEntry(previousEntry, input);
 
   await db.$transaction(async (tx) => {
@@ -751,28 +763,24 @@ export async function cancelUnfilledBrokerOrder(id: string): Promise<LedgerEntry
 
 function buildTradeEntry(
   entry: WatchlistEntry,
-  input: {
-    entryPrice?: number | null;
-    quantity?: number | null;
-    stopLoss?: number | null;
-    takeProfit?: number | null;
-    fees?: number | null;
-    slippage?: number | null;
-    notes?: string;
-  }
+  input: PaperTradeTransitionInput
 ): TradeEntry {
+  const resolvedEntryPrice =
+    input.entryPrice ?? entry.triggerPrice ?? entry.entryPrice ?? entry.startPrice;
+  const resolvedQuantity = input.quantity ?? entry.positionSize ?? null;
+
   return withPaperTradeProfit({
     ...entry,
     status: "Triggered",
     entryDate: new Date().toISOString(),
-    entryPrice: input.entryPrice ?? entry.triggerPrice ?? entry.startPrice,
-    currentPrice: input.entryPrice ?? entry.triggerPrice ?? entry.startPrice,
+    entryPrice: resolvedEntryPrice,
+    currentPrice: resolvedEntryPrice,
     currentProfitLoss: null,
     currentProfitLossPercent: null,
-    quantity: input.quantity ?? entry.positionSize ?? 20,
+    quantity: resolvedQuantity,
     stopLoss: input.stopLoss ?? entry.stopLoss ?? parseFirstPriceLevel(entry.stopLossTrigger),
     takeProfit: input.takeProfit ?? entry.takeProfit ?? parseFirstPriceLevel(entry.takeProfitTrigger),
-    positionSize: input.quantity ?? entry.positionSize ?? 20,
+    positionSize: resolvedQuantity,
     fees: input.fees ?? 0,
     slippage: input.slippage ?? 0,
     stopLossHit: false,

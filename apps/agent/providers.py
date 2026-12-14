@@ -60,6 +60,24 @@ def get_available_providers() -> list[dict[str, Any]]:
     return providers_list
 
 
+SAFE_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+SECRET_QUERY_RE = re.compile(r"([?&](?:key|api_key|token)=)[^&\s'\"]+", re.IGNORECASE)
+BEARER_TOKEN_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE)
+
+
+def validate_model_name(model: str) -> str:
+    clean = model.strip()
+    if not clean or ".." in clean or not SAFE_MODEL_NAME_RE.fullmatch(clean):
+        raise ValueError(f"Invalid model name '{model}'.")
+    return clean
+
+
+def sanitize_error_text(text: str) -> str:
+    redacted = SECRET_QUERY_RE.sub(r"\1[REDACTED]", text)
+    redacted = BEARER_TOKEN_RE.sub(r"\1[REDACTED]", redacted)
+    return redacted
+
+
 def resolve_provider_and_model(
     requested_provider: Optional[str] = None,
     requested_model: Optional[str] = None,
@@ -74,13 +92,14 @@ def resolve_provider_and_model(
         raise ValueError(f"Unsupported provider '{provider}'. Must be one of: {', '.join(SUPPORTED_PROVIDERS.keys())}")
 
     pdata = SUPPORTED_PROVIDERS[provider]
-    if requested_model:
-        model = requested_model
+    if requested_model is not None:
+        model = validate_model_name(requested_model)
     else:
         if mode == "deep":
-            model = os.getenv(f"{provider.upper()}_MODEL_DEEP", pdata["default_deep"])
+            raw_model = os.getenv(f"{provider.upper()}_MODEL_DEEP", pdata["default_deep"])
         else:
-            model = os.getenv(f"{provider.upper()}_MODEL_FAST", pdata["default_fast"])
+            raw_model = os.getenv(f"{provider.upper()}_MODEL_FAST", pdata["default_fast"])
+        model = validate_model_name(raw_model)
 
     return provider, model, mode
 
@@ -173,10 +192,14 @@ def _call_google_gemini(model: str, prompt: str, system_prompt: str, timeout: fl
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY or GOOGLE_API_KEY is not configured.")
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    safe_model = validate_model_name(model)
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{safe_model}:generateContent"
     response = requests.post(
         url,
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        },
         json={
             "system_instruction": {
                 "parts": [{"text": system_prompt}]
@@ -195,7 +218,9 @@ def _call_google_gemini(model: str, prompt: str, system_prompt: str, timeout: fl
         timeout=timeout,
     )
     if not response.ok:
-        raise RuntimeError(f"Google Gemini request failed ({response.status_code}): {response.text[:500]}")
+        raise RuntimeError(
+            f"Google Gemini request failed ({response.status_code}): {sanitize_error_text(response.text[:500])}"
+        )
 
     payload = response.json()
     candidates = payload.get("candidates", [])

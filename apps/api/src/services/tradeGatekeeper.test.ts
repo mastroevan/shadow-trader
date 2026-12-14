@@ -151,3 +151,62 @@ test("evaluateTradeGate checks trendStrength against MIN_TREND_STRENGTH", () => 
   assert.equal(missing.approved, false);
   assert.equal(missing.checklist.find((item) => item.id === "trend")?.actual, "N/A");
 });
+
+test("calculatePositionSize caps notional exposure to account balance and floors crypto precision", () => {
+  // Tight $0.10 stop on $100 stock: risk-based size would be 1,000 shares ($100k notional),
+  // but notional cap limits to 100 shares ($10,000 balance).
+  const tightStop = calculatePositionSize(10_000, 1, 100, 99.9);
+  assert.equal(tightStop.positionSize, 100);
+  assert.ok(tightStop.positionSize * 100 <= 10_000);
+
+  // Crypto flooring: 100 / 650 = 0.153846... -> 0.1538 (never rounded up to 0.1539)
+  const cryptoFloor = calculatePositionSize(10_000, 1, 65_000, 64_350, { isCrypto: true });
+  assert.equal(cryptoFloor.positionSize, 0.1538);
+  assert.ok(cryptoFloor.positionSize * 650 <= 100);
+});
+
+test("isTickerOnCooldown ignores non-trade ledger entries and canonicalizes crypto aliases", () => {
+  const now = new Date("2026-07-07T12:00:00.000Z");
+
+  // Newer expired/invalidated/canceled row (outcome: undefined) must NOT clear recent loss cooldown
+  assert.equal(
+    isTickerOnCooldown(
+      "NVDA",
+      [
+        { symbol: "NVDA", outcome: "Loss", closedAt: "2026-07-07T02:00:00.000Z" },
+        { symbol: "NVDA", outcome: undefined, updatedAt: "2026-07-07T11:00:00.000Z" },
+      ],
+      now
+    ),
+    true
+  );
+
+  // Crypto aliases BTC / BTC/USD / BTC-USD must share cooldown
+  assert.equal(
+    isTickerOnCooldown(
+      "BTC",
+      [{ symbol: "BTC/USD", outcome: "Loss", closedAt: "2026-07-07T06:00:00.000Z" }],
+      now
+    ),
+    true
+  );
+  assert.equal(
+    isTickerOnCooldown(
+      "BTC-USD",
+      [{ symbol: "BTC", outcome: "Loss", closedAt: "2026-07-07T06:00:00.000Z" }],
+      now
+    ),
+    true
+  );
+});
+
+test("evaluateTradeGate rejects neutral or non-directional setups", () => {
+  const neutral = evaluateTradeGate({
+    ...passingCandidate,
+    direction: "NEUTRAL",
+    volumeConfirmation: true,
+  });
+  assert.equal(neutral.approved, false);
+  assert(neutral.reasons.some((reason) => reason.toLowerCase().includes("neutral")));
+  assert.equal(neutral.checklist.find((item) => item.id === "direction")?.passed, false);
+});

@@ -7,6 +7,7 @@ import {
   dedupeActiveWatchlist,
   isStopLossHit,
   parseFirstPriceLevel,
+  validatePaperTradeTransition,
   type TradeEntry,
   type WatchlistEntry,
 } from "./watchlist";
@@ -189,4 +190,64 @@ test("dedupeActiveWatchlist drops entries that aren't in an active status", () =
   const entries = [baseWatchlistEntry({ status: "Invalidated" })];
 
   assert.deepEqual(dedupeActiveWatchlist(entries), []);
+});
+
+test("validatePaperTradeTransition re-enforces cooldown even on previously APPROVED entries", () => {
+  const previouslyApproved = baseWatchlistEntry({
+    symbol: "NVDA",
+    direction: "BULLISH",
+    startPrice: 100,
+    entryPrice: 100,
+    stopLoss: 95,
+    takeProfit: 112,
+    confidenceScore: 0.85,
+    volumeConfirmation: true,
+    trendStrength: 0.8,
+    gateStatus: "APPROVED",
+  });
+
+  const recentLoss = [
+    {
+      symbol: "NVDA",
+      outcome: "Loss" as const,
+      closedAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+    },
+  ];
+
+  const rejected = validatePaperTradeTransition(previouslyApproved, {}, recentLoss);
+  assert.equal("rejected" in rejected, true);
+  if ("rejected" in rejected) {
+    assert(rejected.reasons.some((r) => r.toLowerCase().includes("cooldown")));
+  }
+});
+
+test("validatePaperTradeTransition rejects oversized quantity and inverted overrides on APPROVED entries", () => {
+  const previouslyApproved = baseWatchlistEntry({
+    symbol: "NVDA",
+    direction: "BULLISH",
+    startPrice: 100,
+    entryPrice: 100,
+    stopLoss: 95,
+    takeProfit: 112,
+    confidenceScore: 0.85,
+    volumeConfirmation: true,
+    trendStrength: 0.8,
+    gateStatus: "APPROVED",
+  });
+
+  // Max risk-sized quantity is 20 ($100 risk / $5 stop)
+  const oversized = validatePaperTradeTransition(previouslyApproved, { quantity: 500 }, []);
+  assert.equal("rejected" in oversized, true);
+  if ("rejected" in oversized) {
+    assert(oversized.reasons[0].includes("20"));
+  }
+
+  const invertedStop = validatePaperTradeTransition(previouslyApproved, { stopLoss: 105 }, []);
+  assert.equal("rejected" in invertedStop, true);
+
+  const negativeFees = validatePaperTradeTransition(previouslyApproved, { fees: -1 }, []);
+  assert.equal("rejected" in negativeFees, true);
+
+  const valid = validatePaperTradeTransition(previouslyApproved, { quantity: 10 }, []);
+  assert.equal("rejected" in valid, false);
 });

@@ -1,3 +1,4 @@
+import { resolveInstrument } from "../utils/symbols";
 import { tradeRiskConfig } from "./tradeRiskConfig";
 
 export type GateStatus = "APPROVED" | "REJECTED";
@@ -85,12 +86,20 @@ export function calculatePositionSize(
     Number.isFinite(riskPerShare) &&
     riskPerShare > 0
   ) {
-    const rawSize = maxDollarRisk / riskPerShare;
+    const riskBasedSize = maxDollarRisk / riskPerShare;
+    const maxAffordableSize =
+      isPositiveNumber(accountBalance) && isPositiveNumber(entryPrice)
+        ? accountBalance / entryPrice
+        : riskBasedSize;
+    const rawSize = Math.min(riskBasedSize, maxAffordableSize);
+
     if (options?.isCrypto) {
       const precision = options.precision ?? 4;
-      positionSize = Number(rawSize.toFixed(precision));
+      const factor = 10 ** precision;
+      positionSize = Math.floor(rawSize * factor + 1e-12) / factor;
       if (positionSize <= 0 && rawSize > 0) {
-        positionSize = Number(rawSize.toFixed(6));
+        const fallbackFactor = 10 ** 6;
+        positionSize = Math.floor(rawSize * fallbackFactor + 1e-12) / fallbackFactor;
       }
     } else {
       positionSize = Math.floor(rawSize);
@@ -104,14 +113,23 @@ export function calculatePositionSize(
   };
 }
 
+function canonicalCooldownSymbol(symbol: string): string {
+  const resolved = resolveInstrument({ symbol });
+  return (resolved.symbol || symbol.trim()).toUpperCase();
+}
+
 export function isTickerOnCooldown(
   symbol: string,
   closedTrades: ClosedTradeForCooldown[] = [],
   now = new Date()
 ) {
-  const normalizedSymbol = symbol.toUpperCase();
+  const normalizedSymbol = canonicalCooldownSymbol(symbol);
   const latestClosedTrade = closedTrades
-    .filter((trade) => trade.symbol.toUpperCase() === normalizedSymbol)
+    .filter(
+      (trade) =>
+        (trade.outcome === "Win" || trade.outcome === "Loss") &&
+        canonicalCooldownSymbol(trade.symbol) === normalizedSymbol
+    )
     .map((trade) => ({
       trade,
       closedAt: new Date(trade.closedAt ?? trade.exitDate ?? trade.updatedAt ?? 0),
@@ -128,11 +146,12 @@ export function isTickerOnCooldown(
 }
 
 export function evaluateTradeGate(candidate: TradeGateCandidate): TradeGateEvaluation {
+  const resolvedInstrument = resolveInstrument({
+    symbol: candidate.symbol,
+    assetClass: candidate.assetClass ?? undefined,
+  });
   const isCrypto =
-    candidate.assetClass === "crypto" ||
-    candidate.symbol.includes("/") ||
-    candidate.symbol.includes("-") ||
-    ["BTC", "ETH", "SOL"].includes(candidate.symbol.toUpperCase());
+    candidate.assetClass === "crypto" || resolvedInstrument.assetClass === "crypto";
   const riskRewardRatio = calculateRiskReward(candidate.entryPrice, candidate.stopLoss, candidate.takeProfit);
   const position = calculatePositionSize(
     tradeRiskConfig.accountBalance,
@@ -172,9 +191,15 @@ export function evaluateTradeGate(candidate: TradeGateCandidate): TradeGateEvalu
     reasons.push(`Risk/reward below ${tradeRiskConfig.minRiskRewardRatio}:1`);
   }
 
-  const direction = getDirection(candidate.direction);
+  const direction = parseDirection(candidate.direction);
   let directionPassed = true;
   let directionError: string | undefined;
+
+  if (direction === null) {
+    directionPassed = false;
+    directionError = "Direction must be bullish/long or bearish/short (not neutral)";
+    reasons.push(directionError);
+  }
 
   if (
     direction === "long" &&
@@ -263,7 +288,7 @@ export function evaluateTradeGate(candidate: TradeGateCandidate): TradeGateEvalu
       label: "Directional Target/Stop",
       passed: directionPassed && validPrices,
       actual:
-        validPrices && directionPassed
+        validPrices && directionPassed && direction
           ? `${direction.toUpperCase()} aligned`
           : directionError || "Incomplete price levels",
       threshold: "Target & Stop match direction",
@@ -305,8 +330,22 @@ function isPositiveNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
 }
 
-function getDirection(direction?: string | null): "long" | "short" {
-  const normalized = direction?.toUpperCase() ?? "";
+export function parseDirection(direction?: string | null): "long" | "short" | null {
+  if (direction === undefined || direction === null) {
+    return "long";
+  }
+
+  const normalized = direction.trim().toUpperCase();
+  if (
+    !normalized ||
+    normalized === "NEUTRAL" ||
+    normalized === "FLAT" ||
+    normalized === "HOLD" ||
+    normalized === "NONE" ||
+    normalized === "AVOID"
+  ) {
+    return null;
+  }
 
   return normalized.includes("BEAR") || normalized.includes("SHORT") ? "short" : "long";
 }
