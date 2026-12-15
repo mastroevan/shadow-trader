@@ -1,5 +1,5 @@
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient } from "../generated/prisma/client";
+import { PrismaClient, type Prisma } from "../generated/prisma/client";
 
 let prisma: PrismaClient | null = null;
 let initPromise: Promise<PrismaClient> | null = null;
@@ -26,7 +26,12 @@ async function initDb() {
 
   const client = new PrismaClient({ adapter });
   try {
-    await ensureSchema(client);
+    // initPromise only coordinates callers in this process. Serialize first-time
+    // DDL across API instances and release the lock on either commit or rollback.
+    await client.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('shadow-trader:schema', 0))`;
+      await ensureSchema(tx);
+    }, { isolationLevel: "ReadCommitted", timeout: 30_000 });
     prisma = client;
     return client;
   } catch (error) {
@@ -35,7 +40,7 @@ async function initDb() {
   }
 }
 
-async function ensureSchema(client: PrismaClient) {
+async function ensureSchema(client: Prisma.TransactionClient) {
   await client.$executeRawUnsafe(`
     CREATE TABLE IF NOT EXISTS "TradeLifecycleEntry" (
       "id" TEXT NOT NULL PRIMARY KEY,
