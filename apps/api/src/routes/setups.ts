@@ -7,8 +7,8 @@ import {
   getAgentModelRegistry,
   SetupAnalysisError,
 } from "../services/setupAnalysis";
-import { resolveInstrument } from "../utils/symbols";
-import { runBacktest } from "../services/backtesting";
+import { isValidTickerFormat, resolveInstrument } from "../utils/symbols";
+import { BacktestValidationError, runBacktest } from "../services/backtesting";
 
 const router = Router();
 
@@ -23,6 +23,9 @@ router.post("/market/snapshot", asyncHandler(async (req, res) => {
       });
     }
 
+    if (!isValidTickerFormat(originalInput)) {
+      return res.status(400).json({ error: "INVALID_SYMBOL", message: "Invalid ticker format." });
+    }
     const instrument = resolveInstrument({
       symbol: originalInput,
       assetClass: req.body.assetClass,
@@ -78,6 +81,9 @@ router.get("/market/stream", asyncHandler(async (req, res) => {
     });
   }
 
+  if (!isValidTickerFormat(originalInput)) {
+    return res.status(400).json({ error: "INVALID_SYMBOL", message: "Invalid ticker format." });
+  }
   // Configure SSE response headers
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
@@ -237,16 +243,24 @@ router.post("/backtest/run", asyncHandler(async (req, res) => {
 
     const result = await runBacktest({
       symbol,
+      assetClass: typeof req.body.assetClass === "string" ? req.body.assetClass : undefined,
       strategy: req.body.strategy,
       lookbackDays: req.body.lookbackDays,
       timeframe: req.body.timeframe,
       initialCapital: req.body.initialCapital,
       riskPerTradePercent: req.body.riskPerTradePercent,
       minRiskReward: req.body.minRiskReward,
+      feePercent: req.body.feePercent,
+      slippagePercent: req.body.slippagePercent,
+      allowSynthetic: req.body.allowSynthetic === true,
     });
 
     return res.json(result);
   } catch (error) {
+    if (error instanceof BacktestValidationError) {
+      return res.status(error.statusCode).json(error.payload);
+    }
+
     console.error("Backtest route failed:", error);
     return res.status(500).json({
       error: "BACKTEST_FAILED",

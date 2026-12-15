@@ -94,3 +94,32 @@ test("closedCandles also drops Yahoo's trailing live price point and the forming
   assert.equal(closed.length, candles.length);
   assert.equal(closed[closed.length - 1].timestamp, last.timestamp);
 });
+
+test("generateSignals includes SMA_20 when technicals are provided, returns RSI 50 on flat bars, and flags stale quotes", () => {
+  const flatCandles: MarketCandle[] = Array.from({ length: 20 }, (_, i) => ({
+    timestamp: 1_700_000_000 + i * 300,
+    open: 100,
+    high: 100,
+    low: 100,
+    close: 100,
+    volume: 100,
+  }));
+  const staleNow = (flatCandles[flatCandles.length - 1].timestamp + 3600) * 1000;
+  const signals = generateSignals({
+    instrument,
+    quote: { ...quote, price: 100, timestamp: flatCandles[flatCandles.length - 1].timestamp },
+    candles: flatCandles,
+    technicals: { sma20: 95, closeCount: 20, source: "coinbase-exchange" },
+    now: staleNow,
+  });
+
+  const sma = signals.find((s) => s.type === "SMA_20");
+  assert.ok(sma, "SMA_20 signal must be emitted when technicals.sma20 is present");
+  assert.equal(sma.value, Number((((100 - 95) / 95) * 100).toFixed(2)));
+
+  const rsi = signals.find((s) => s.type === "RSI_14");
+  assert.equal(rsi?.value, 50, "Flat bars must produce neutral RSI 50 instead of 100");
+
+  const health = signals.find((s) => s.type === "QUOTE_HEALTH");
+  assert.equal(health?.value, "stale_or_missing", "1-hour old crypto quote must be flagged stale");
+});

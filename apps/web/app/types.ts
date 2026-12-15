@@ -82,7 +82,7 @@ export type NewsItem = {
 
 export type ThesisStatus = 'ACTIVE' | 'TRIGGERED' | 'INVALIDATED' | 'EXPIRED';
 export type WatchlistStatus = 'Watching' | 'Triggered Review' | 'Pending Confirmation' | 'Triggered' | 'Closing' | 'Invalidated' | 'Expired';
-export type BrokerLifecycleStatus = 'SUBMITTED' | 'PARTIALLY_FILLED' | 'FILLED' | 'CANCELED' | 'CLOSED';
+export type BrokerLifecycleStatus = 'SUBMITTED' | 'PARTIALLY_FILLED' | 'FILLED' | 'CANCELED' | 'REJECTED' | 'CLOSED';
 export type AssetClass = 'stock' | 'crypto';
 export type WatchlistDecision = 'auto-added' | 'added' | 'manual' | 'rejected' | 'waiting';
 
@@ -135,6 +135,7 @@ export type AnalyzeResponse = {
   thesisRecord?: ThesisRecord;
   thesisRecordId?: string;
   signalDetails?: SignalDetail[];
+  signals?: string[];
   riskFields?: {
     volumeConfirmation?: boolean;
     volumeRatio?: number | null;
@@ -152,6 +153,7 @@ export type AnalyzeResponse = {
     candleSource?: string;
     candleCount?: number;
     instrument?: InstrumentMeta;
+    originalInput?: string;
     analyzedAt?: string;
     refreshedAt?: string;
   };
@@ -254,11 +256,13 @@ export type TradeEntry = SavedWatchlistEntry & {
   brokerClosing?: boolean;
   brokerFillPrice?: number;
   brokerFilledAt?: string;
+  brokerReconciliationRequired?: boolean;
+  brokerReconciliationReason?: string;
 };
 
 export type LedgerEntry = SavedWatchlistEntry & {
   ledgerId: string;
-  recordType: 'Invalidated Setup' | 'Expired Setup' | 'Closed Trade' | 'Canceled Order';
+  recordType: 'Invalidated Setup' | 'Expired Setup' | 'Closed Trade' | 'Canceled Order' | 'Rejected Order';
   dateInvalidated?: string;
   invalidationReason?: string;
   expirationDate?: string;
@@ -329,11 +333,13 @@ export type BacktestTrade = {
   direction: 'LONG' | 'SHORT';
   entryPrice: number;
   exitPrice: number;
+  quantity?: number;
+  fees?: number;
   outcome: 'Win' | 'Loss';
   pnl: number;
   pnlPercent: number;
   holdingBars: number;
-  exitReason: 'STOP_LOSS' | 'TAKE_PROFIT' | 'TIMEOUT';
+  exitReason: 'STOP_LOSS' | 'TAKE_PROFIT' | 'TIMEOUT' | 'END_OF_DATA';
 };
 
 export type BacktestEquityPoint = {
@@ -347,11 +353,16 @@ export type BacktestEquityPoint = {
 export type BacktestResult = {
   symbol: string;
   dataSource: 'MARKET' | 'SYNTHETIC';
+  timeframe?: string;
   strategy: BacktestStrategy;
   lookbackDays: number;
   candleCount: number;
+  firstCandleAt: string;
+  lastCandleAt: string;
   initialCapital: number;
   endingCapital: number;
+  feePercent?: number;
+  slippagePercent?: number;
   netProfit: number;
   netReturnPercent: number;
   totalTrades: number;
@@ -381,6 +392,7 @@ export type ModelComparisonItem = {
   provider: string;
   model: string;
   success: boolean;
+  riskFields?: AnalyzeResponse['riskFields'];
   thesis?: TradingThesis;
   error?: string;
 };
@@ -389,9 +401,11 @@ export type ModelConsensus = {
   symbol: string;
   majorityBias: string;
   majorityDirection: string;
-  agreementScore: number;
+  agreementScore: number | null;
   averageConfidence: number;
   modelsCompared: number;
+  totalTargets?: number;
+  failedTargets?: number;
   divergenceDetected: boolean;
 };
 
@@ -401,20 +415,60 @@ export type SetupComparisonResult = {
   comparisons: ModelComparisonItem[];
   quote?: Quote;
   candles?: Candle[];
+  signalDetails?: SignalDetail[];
+  signals?: string[];
+  news?: NewsItem[];
+  instrument?: InstrumentMeta;
+  candleSource?: string;
+};
+
+export type AgentModelRegistryProvider = {
+  id: string;
+  name: string;
+  is_configured: boolean;
+  default_fast: string;
+  default_deep: string;
+  models: Array<{
+    id: string;
+    name: string;
+    tier: 'fast' | 'deep';
+    description?: string;
+  }>;
 };
 
 export type BrokerType = 'ALPACA' | 'COINBASE' | 'SIMULATED';
+
+export type BrokerConfirmation = {
+  confirmationId: string;
+  quantity: number;
+  executionMode: 'LIVE' | 'PAPER';
+};
+
+export type BrokerPreview = Omit<BrokerConfirmation, 'quantity'> & {
+  id: string;
+  symbol: string;
+  broker: BrokerType;
+  isSimulated: boolean;
+  side: 'BUY' | 'SELL';
+  entryPrice: number;
+  stopLoss: number;
+  takeProfit: number;
+  riskRewardRatio: number;
+  maxQuantity: number;
+};
 
 export type BrokerAccount = {
   broker: BrokerType;
   accountId: string;
   status: string;
   currency: string;
-  cash: number;
-  portfolioValue: number;
-  buyingPower: number;
+  cash: number | null;
+  portfolioValue: number | null;
+  buyingPower: number | null;
   isLive: boolean;
   isConfigured: boolean;
+  isSimulated?: boolean;
+  executionMode?: 'PAPER' | 'LIVE';
 };
 
 export type BrokerStatusResult = {

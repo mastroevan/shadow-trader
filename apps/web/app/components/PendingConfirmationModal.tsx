@@ -1,6 +1,7 @@
 import React from 'react';
 import { SavedWatchlistEntry } from '../types';
 import { formatCurrency, formatNumber, parseFirstPriceLevel } from '../utils/formatters';
+import { isShortDirection } from '../utils/tradeLogic';
 import { MiniStat } from './ui/MiniStat';
 
 export function PendingConfirmationModal({
@@ -21,6 +22,7 @@ export function PendingConfirmationModal({
   onClose: () => void;
 }) {
   if (!entry) return null;
+  const isShort = isShortDirection(entry.direction);
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-zinc-950/70 px-4 py-8 backdrop-blur-sm">
@@ -31,7 +33,9 @@ export function PendingConfirmationModal({
             <h3 className="mt-1 text-2xl font-bold">Trade setup triggered: {entry.symbol}</h3>
             <span
               className={`mt-3 inline-flex rounded-full px-3 py-1 text-xs font-bold ${
-                entry.gateStatus === 'APPROVED' ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
+                entry.gateStatus === 'APPROVED'
+                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300'
               }`}
             >
               Gatekeeper: {entry.gateStatus === 'APPROVED' ? 'Approved' : 'Rejected'}
@@ -60,7 +64,7 @@ export function PendingConfirmationModal({
         </div>
 
         {entry.gateReasons && entry.gateReasons.length > 0 && (
-          <ul className="mt-4 grid gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm font-semibold text-red-900">
+          <ul className="mt-4 grid gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm font-semibold text-red-900 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-200">
             {entry.gateReasons.map((reason) => (
               <li key={reason}>{reason}</li>
             ))}
@@ -68,7 +72,7 @@ export function PendingConfirmationModal({
         )}
 
         <label className="mt-5 grid gap-2 text-sm font-bold text-zinc-700 dark:text-zinc-200">
-          How many shares/contracts/coins do you want to buy?
+          How many shares/contracts/coins do you want to {isShort ? 'short' : 'buy'}?
           <input
             value={quantity}
             onChange={(event) => onQuantityChange(event.target.value)}

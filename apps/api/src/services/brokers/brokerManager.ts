@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { AlpacaBrokerConnector } from "./alpaca";
 import { CoinbaseBrokerConnector } from "./coinbase";
 import {
@@ -28,7 +28,7 @@ import {
   calculatePaperTradeProfit,
   cancelUnfilledBrokerOrder,
   closeTradeEntry,
-  getWatchlistEntry,
+  watchlistRowEntry,
   KIND_PAPER_TRADE,
   listLedgerEntries,
   WatchlistConflictError,
@@ -221,6 +221,8 @@ export async function getBrokerStatus(): Promise<{
 }
 
 export type ExecuteBrokerTradeOptions = {
+  // Required by HTTP callers. Internal service calls may supply their own options.
+  confirmationId?: string;
   broker?: BrokerType;
   executionMode?: BrokerExecutionMode;
   quantity?: number;
@@ -1250,42 +1252,17 @@ async function rollbackClosingClaim(
   });
 }
 
-export async function executeBrokerTrade(
-  watchlistEntryOrId: string | WatchlistEntry,
-  options: ExecuteBrokerTradeOptions = {}
-): Promise<
-  | { entry: TradeEntry; order: BrokerOrderResponse }
-  | { rejected: true; reasons: string[]; checklist?: unknown }
-  | null
-> {
-  let previousEntry: WatchlistEntry | null = null;
-  let dbRowUpdatedAt: Date | null = null;
-  let dbRowStatus: string | null = null;
-  let dbRowPayloadJson: string | null = null;
-
-  if (typeof watchlistEntryOrId === "object" && watchlistEntryOrId !== null) {
-    previousEntry = watchlistEntryOrId;
-  } else {
-    if (process.env.DATABASE_URL) {
-      const db = await getDb();
-      const row = await db.tradeLifecycleEntry.findUnique({ where: { id: watchlistEntryOrId } });
-      if (!row || row.kind !== KIND_WATCHLIST) return null;
-      if (row.status === "Executing") {
-        throw new WatchlistConflictError(
-          "Broker execution is already in progress or pending reconciliation for this setup."
-        );
-      }
-      dbRowUpdatedAt = row.updatedAt;
-      dbRowStatus = row.status;
-      dbRowPayloadJson = row.payloadJson;
-    }
-    previousEntry = await getWatchlistEntry(watchlistEntryOrId);
+async function readBrokerSetup(id: string) {
+  const db = await getDb();
+  const row = await db.tradeLifecycleEntry.findUnique({ where: { id } });
+  if (!row || row.kind !== KIND_WATCHLIST) return null;
+  if (!ACTIVE_WATCHLIST_STATUSES.includes(row.status)) {
+    throw new WatchlistConflictError("Broker execution is already in progress or pending reconciliation for this setup.");
   }
+  return row;
+}
 
-  if (!previousEntry) {
-    return null;
-  }
-
+async function evaluateBrokerSetup(previousEntry: WatchlistEntry, options: ExecuteBrokerTradeOptions) {
   const entryPrice =
     options.entryPrice ??
     previousEntry.entryPrice ??
@@ -1309,6 +1286,81 @@ export async function executeBrokerTrade(
     symbol: previousEntry.symbol,
     closedTrades: process.env.DATABASE_URL ? await listLedgerEntries() : [],
   });
+
+  return { entryPrice, stopLoss, takeProfit, evaluation };
+}
+
+function buildBrokerPreview(entry: WatchlistEntry, setup: Awaited<ReturnType<typeof evaluateBrokerSetup>>) {
+  const connector = selectBrokerForSymbol(entry.symbol);
+  if (connector.getExecutionMode() === "LIVE" && connector.isSimulated()) {
+    throw new WatchlistConflictError("Live broker credentials are unavailable. Check the connector settings.");
+  }
+  const direction = parseDirection(entry.direction);
+  const terms = {
+    id: entry.id,
+    version: entry.updatedAt,
+    symbol: entry.symbol,
+    broker: connector.getBrokerType(),
+    executionMode: connector.getExecutionMode(),
+    isSimulated: connector.isSimulated(),
+    side: direction === "short" ? "SELL" : direction === "long" ? "BUY" : null,
+    entryPrice: setup.entryPrice,
+    stopLoss: setup.stopLoss,
+    takeProfit: setup.takeProfit,
+    riskRewardRatio: setup.evaluation.calculated.riskRewardRatio,
+    maxQuantity: setup.evaluation.calculated.positionSize,
+  };
+  return { ...terms, confirmationId: createHash("sha256").update(JSON.stringify(terms)).digest("hex") };
+}
+
+export async function previewBrokerTrade(id: string) {
+  const row = await readBrokerSetup(id);
+  if (!row) return null;
+  const entry = watchlistRowEntry(row);
+  const setup = await evaluateBrokerSetup(entry, {});
+  if (!setup.evaluation.approved) {
+    return { rejected: true as const, reasons: setup.evaluation.reasons };
+  }
+  return buildBrokerPreview(entry, setup);
+}
+
+export async function executeBrokerTrade(
+  watchlistEntryOrId: string | WatchlistEntry,
+  options: ExecuteBrokerTradeOptions = {}
+): Promise<
+  | { entry: TradeEntry; order: BrokerOrderResponse }
+  | { rejected: true; reasons: string[]; checklist?: unknown }
+  | null
+> {
+  let previousEntry: WatchlistEntry | null = null;
+  let dbRowUpdatedAt: Date | null = null;
+  let dbRowStatus: string | null = null;
+  let dbRowPayloadJson: string | null = null;
+
+  if (typeof watchlistEntryOrId === "object" && watchlistEntryOrId !== null) {
+    previousEntry = watchlistEntryOrId;
+  } else {
+    const row = await readBrokerSetup(watchlistEntryOrId);
+    if (!row) return null;
+    dbRowUpdatedAt = row.updatedAt;
+    dbRowStatus = row.status;
+    dbRowPayloadJson = row.payloadJson;
+    previousEntry = watchlistRowEntry(row);
+  }
+
+  if (!previousEntry) {
+    return null;
+  }
+
+  const setup = await evaluateBrokerSetup(previousEntry, options);
+  const { entryPrice, stopLoss, takeProfit, evaluation } = setup;
+  if (options.confirmationId !== undefined) {
+    const preview = buildBrokerPreview(previousEntry, setup);
+    if (!options.confirmationId || options.confirmationId !== preview.confirmationId ||
+        options.executionMode !== preview.executionMode || options.quantity === undefined) {
+      throw new WatchlistConflictError("Order details changed or confirmation is missing. Review the current order and confirm again.");
+    }
+  }
 
   if (!evaluation.approved) {
     return {
@@ -1412,6 +1464,7 @@ export async function executeBrokerTrade(
           kind: KIND_WATCHLIST,
           status: { in: ACTIVE_WATCHLIST_STATUSES },
           updatedAt: dbRowUpdatedAt,
+          payloadJson: dbRowPayloadJson,
         },
         data: {
           status: "Executing",

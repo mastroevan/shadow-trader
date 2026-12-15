@@ -1,3 +1,4 @@
+import { isValidTickerFormat } from "../utils/symbols";
 import { asyncHandler } from "../middleware/asyncHandler";
 import { Router, type ErrorRequestHandler } from "express";
 import {
@@ -55,6 +56,9 @@ router.post("/watchlist", asyncHandler(async (req, res) => {
     });
   }
 
+  if (!isValidTickerFormat(symbol)) {
+    return res.status(400).json({ error: "INVALID_SYMBOL", message: "Invalid ticker format." });
+  }
   const { entry, created } = await upsertWatchlistEntry({
     symbol,
     direction: typeof req.body.direction === "string" ? req.body.direction : "NEUTRAL",
@@ -64,6 +68,7 @@ router.post("/watchlist", asyncHandler(async (req, res) => {
         ? req.body.confidenceScore
         : null,
     startPrice: parseNullableNumber(req.body.startPrice),
+    entryPrice: parseNullableNumber(req.body.entryPrice),
     thesis: String(req.body.thesis ?? ""),
     entryTrigger: String(req.body.entryTrigger ?? "Watch for signal confirmation."),
     invalidation: String(req.body.invalidation ?? "Reassess if the original thesis breaks."),

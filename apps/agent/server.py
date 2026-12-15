@@ -167,31 +167,43 @@ def analyze_trade(request: AnalyzeRequest):
         )
 
 
+from concurrent.futures import ThreadPoolExecutor
+from collections import Counter
+import copy
+import re
+
+MAX_COMPARE_TARGETS = 5
+
+
 @app.post("/analyze/compare", dependencies=[Depends(require_agent_key)])
 def compare_models(request: CompareRequest):
     targets = request.targets or [
         CompareTarget(provider="openai", model="gpt-4o-mini"),
-        CompareTarget(provider="anthropic", model="claude-3-5-haiku-20241022"),
-        CompareTarget(provider="google", model="gemini-2.0-flash"),
+        CompareTarget(provider="anthropic", model="claude-haiku-4-5-20251001"),
+        CompareTarget(provider="google", model="gemini-3.5-flash-lite"),
     ]
 
-    comparisons = []
+    if len(targets) > MAX_COMPARE_TARGETS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"At most {MAX_COMPARE_TARGETS} models can be compared at once.",
+        )
+
     symbol = request.analysis.symbol or request.analysis.ticker or "UNKNOWN"
 
-    for target in targets:
+    def run_single_target(target: CompareTarget) -> dict[str, Any]:
         if hasattr(request.analysis, "model_copy"):
-            sub_req = request.analysis.model_copy()
+            sub_req = request.analysis.model_copy(deep=True)
         elif hasattr(request.analysis, "copy"):
             sub_req = request.analysis.copy(deep=True)
         else:
-            import copy
             sub_req = copy.deepcopy(request.analysis)
 
         sub_req.provider = target.provider
         sub_req.model = target.model
 
         try:
-            provider, model, mode = resolve_provider_and_model(
+            provider, model, _mode = resolve_provider_and_model(
                 target.provider,
                 target.model,
                 sub_req.mode,
@@ -205,34 +217,46 @@ def compare_models(request: CompareRequest):
             validated = validate_thesis_payload(thesis, symbol)
             validated["provider"] = provider
             validated["model"] = model
-            comparisons.append({
+            return {
                 "provider": provider,
                 "model": model,
                 "success": True,
                 "thesis": validated,
-            })
+            }
         except Exception as err:
             error_text = err.detail if isinstance(err, HTTPException) else str(err)
-            comparisons.append({
+            return {
                 "provider": target.provider,
                 "model": target.model or "default",
                 "success": False,
                 "error": sanitize_error_text(str(error_text)),
-            })
+            }
 
-    # Calculate consensus metrics
+    if len(targets) <= 1:
+        comparisons = [run_single_target(t) for t in targets]
+    else:
+        with ThreadPoolExecutor(max_workers=min(len(targets), MAX_COMPARE_TARGETS)) as executor:
+            comparisons = list(executor.map(run_single_target, targets))
+
+    # Calculate consensus metrics across genuinely successful targets only
     successful = [c for c in comparisons if c.get("success") and "thesis" in c]
     if successful:
         biases = [c["thesis"]["setup"]["bias"] for c in successful]
         directions = [c["thesis"]["direction"] for c in successful]
         confidences = [c["thesis"]["confidenceScore"] for c in successful]
 
-        from collections import Counter
-        bias_counts = Counter(biases)
-        majority_bias = bias_counts.most_common(1)[0][0]
-        direction_counts = Counter(directions)
-        majority_direction = direction_counts.most_common(1)[0][0]
-        agreement_score = round(direction_counts[majority_direction] / len(successful), 2)
+        def majority(values: list[str]) -> str:
+            if len(values) < 2:
+                return "INSUFFICIENT"
+            winner, votes = Counter(values).most_common(1)[0]
+            return winner if votes * 2 > len(values) else "SPLIT"
+
+        majority_bias = majority(biases)
+        majority_direction = majority(directions)
+        agreement_score = (
+            round(max(Counter(directions).values()) / len(successful), 2)
+            if len(successful) >= 2 else None
+        )
         avg_confidence = round(sum(confidences) / len(confidences), 3)
 
         consensus = {
@@ -242,16 +266,20 @@ def compare_models(request: CompareRequest):
             "agreementScore": agreement_score,
             "averageConfidence": avg_confidence,
             "modelsCompared": len(successful),
-            "divergenceDetected": agreement_score < 1.0,
+            "totalTargets": len(comparisons),
+            "failedTargets": len(comparisons) - len(successful),
+            "divergenceDetected": len(set(directions)) > 1 or len(set(biases)) > 1,
         }
     else:
         consensus = {
             "symbol": symbol,
-            "majorityBias": "NEUTRAL",
-            "majorityDirection": "NEUTRAL",
-            "agreementScore": 0.0,
+            "majorityBias": "INSUFFICIENT",
+            "majorityDirection": "INSUFFICIENT",
+            "agreementScore": None,
             "averageConfidence": 0.0,
             "modelsCompared": 0,
+            "totalTargets": len(comparisons),
+            "failedTargets": len(comparisons),
             "divergenceDetected": False,
         }
 
@@ -452,29 +480,47 @@ Rules:
 """.strip()
 
 
+FENCED_JSON_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
+
+
 def parse_agent_json(raw_response: str) -> dict[str, Any]:
     clean = raw_response.strip()
 
-    if clean.startswith("```"):
-        lines = clean.splitlines()
-        if lines and lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].startswith("```"):
-            lines = lines[:-1]
-        clean = "\n".join(lines).strip()
-
+    # 1. Try direct JSON parse first.
     try:
         parsed = json.loads(clean)
-    except json.JSONDecodeError as error:
-        raise HTTPException(
-            status_code=502,
-            detail=f"Agent returned non-JSON thesis: {raw_response[:240]}",
-        ) from error
-
-    if not isinstance(parsed, dict):
+        if isinstance(parsed, dict):
+            return parsed
         raise HTTPException(status_code=502, detail="Agent thesis must be a JSON object")
+    except json.JSONDecodeError:
+        pass
 
-    return parsed
+    # 2. Extract JSON from a markdown code fence even when surrounded by leading/trailing prose.
+    for match in FENCED_JSON_RE.finditer(clean):
+        candidate = match.group(1).strip()
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
+
+    # 3. Fallback: locate the first valid top-level JSON object embedded in prose.
+    decoder = json.JSONDecoder()
+    for idx, ch in enumerate(clean):
+        if ch != "{":
+            continue
+        try:
+            parsed, _ = decoder.raw_decode(clean, idx)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
+
+    raise HTTPException(
+        status_code=502,
+        detail=f"Agent returned non-JSON thesis: {raw_response[:240]}",
+    )
 
 
 def validate_thesis_payload(payload: dict[str, Any], fallback_symbol: Optional[str]) -> dict[str, Any]:

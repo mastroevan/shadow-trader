@@ -1,4 +1,4 @@
-import { resolveInstrument } from "../utils/symbols";
+import { isValidTickerFormat, resolveInstrument } from "../utils/symbols";
 import { tradeRiskConfig } from "./tradeRiskConfig";
 
 export type GateStatus = "APPROVED" | "REJECTED";
@@ -116,6 +116,8 @@ export function calculatePositionSize(
 }
 
 function canonicalCooldownSymbol(symbol: string): string {
+  // Legacy ledger labels should not prevent checking other symbols for cooldowns.
+  if (!isValidTickerFormat(symbol)) return symbol.trim().toUpperCase();
   const resolved = resolveInstrument({ symbol });
   return (resolved.symbol || symbol.trim()).toUpperCase();
 }

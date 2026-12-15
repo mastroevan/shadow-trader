@@ -24,6 +24,41 @@ type FinnhubQuoteResponse = {
 
 const FINNHUB_BASE_URL = "https://finnhub.io/api/v1";
 const MARKET_DATA_RETRIES = 2;
+const YAHOO_HEADERS = {
+  Accept: "application/json",
+  "User-Agent": "shadow-trader-api/1.0",
+};
+
+class HttpStatusError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function finnhubHeaders(token: string): Record<string, string> {
+  return {
+    Accept: "application/json",
+    "X-Finnhub-Token": token,
+  };
+}
+
+function isTransientMarketError(error: unknown): boolean {
+  if (error instanceof HttpStatusError) {
+    return error.status === 429 || error.status >= 500;
+  }
+  if (error instanceof Error) {
+    if (
+      error.message.includes("Missing FINNHUB_API_KEY") ||
+      error.message.includes("returned non-positive price")
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
 
 export async function getFinnhubQuote(symbol: string): Promise<FinnhubQuote> {
   const cleanSymbol = symbol.trim().toUpperCase();
@@ -50,23 +85,27 @@ async function getFinnhubQuoteOnce(cleanSymbol: string): Promise<FinnhubQuote> {
     throw new Error("Missing FINNHUB_API_KEY");
   }
 
-  const url = `${FINNHUB_BASE_URL}/quote?symbol=${encodeURIComponent(
-    cleanSymbol
-  )}&token=${encodeURIComponent(token)}`;
+  const url = `${FINNHUB_BASE_URL}/quote?symbol=${encodeURIComponent(cleanSymbol)}`;
 
-  const response = await fetchWithTimeout(url);
+  const response = await fetchWithTimeout(url, {
+    headers: finnhubHeaders(token),
+  });
 
   if (!response.ok) {
-    throw new Error(`Finnhub quote request failed: ${response.status}`);
+    throw new HttpStatusError(`Finnhub quote request failed: ${response.status}`, response.status);
   }
 
   const data = (await response.json()) as FinnhubQuoteResponse;
+  const price = Number(data.c ?? 0);
+  if (!Number.isFinite(price) || price <= 0) {
+    throw new Error(`Finnhub quote returned non-positive price for ${cleanSymbol}`);
+  }
 
   return {
     source: "finnhub",
     symbol: cleanSymbol,
     assetClass: "stock",
-    price: Number(data.c ?? 0),
+    price,
     high: Number(data.h ?? 0),
     low: Number(data.l ?? 0),
     open: Number(data.o ?? 0),
@@ -97,9 +136,12 @@ export async function getFinnhubCryptoNews(baseAsset: string): Promise<FinnhubNe
   if (!token) throw new Error("Missing FINNHUB_API_KEY");
 
   const response = await fetchWithTimeout(
-    `${FINNHUB_BASE_URL}/news?category=crypto&token=${encodeURIComponent(token)}`
+    `${FINNHUB_BASE_URL}/news?category=crypto`,
+    { headers: finnhubHeaders(token) }
   );
-  if (!response.ok) throw new Error(`Finnhub crypto news request failed: ${response.status}`);
+  if (!response.ok) {
+    throw new HttpStatusError(`Finnhub crypto news request failed: ${response.status}`, response.status);
+  }
   const data = (await response.json()) as unknown;
   if (!Array.isArray(data)) return [];
 
@@ -151,14 +193,16 @@ async function getFinnhubCompanyNewsOnce(
     `${FINNHUB_BASE_URL}/company-news` +
     `?symbol=${encodeURIComponent(cleanSymbol)}` +
     `&from=${encodeURIComponent(fromDate)}` +
-    `&to=${encodeURIComponent(toDate)}` +
-    `&token=${encodeURIComponent(token)}`;
+    `&to=${encodeURIComponent(toDate)}`;
 
-  const response = await fetchWithTimeout(url);
+  const response = await fetchWithTimeout(url, {
+    headers: finnhubHeaders(token),
+  });
 
   if (!response.ok) {
-    throw new Error(
-      `Finnhub company news request failed: ${response.status}`
+    throw new HttpStatusError(
+      `Finnhub company news request failed: ${response.status}`,
+      response.status
     );
   }
 
@@ -185,10 +229,10 @@ async function getYahooQuoteFallback(cleanSymbol: string): Promise<FinnhubQuote>
   const url =
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(cleanSymbol)}` +
     "?range=5d&interval=1d";
-  const response = await fetchWithTimeout(url);
+  const response = await fetchWithTimeout(url, { headers: YAHOO_HEADERS });
 
   if (!response.ok) {
-    throw new Error(`Yahoo quote fallback failed: ${response.status}`);
+    throw new HttpStatusError(`Yahoo quote fallback failed: ${response.status}`, response.status);
   }
 
   const data = (await response.json()) as {
@@ -203,13 +247,25 @@ async function getYahooQuoteFallback(cleanSymbol: string): Promise<FinnhubQuote>
           chartPreviousClose?: number;
           previousClose?: number;
         };
+        indicators?: {
+          quote?: Array<{
+            close?: Array<number | null>;
+          }>;
+        };
       }>;
     };
   };
-  const meta = data.chart?.result?.[0]?.meta;
-  const price = Number(meta?.regularMarketPrice ?? 0);
+  const result = data.chart?.result?.[0];
+  const meta = result?.meta;
+  const closes =
+    result?.indicators?.quote?.[0]?.close?.filter(
+      (c): c is number => typeof c === "number" && Number.isFinite(c) && c > 0
+    ) ?? [];
+  const secondLastClose = closes.length >= 2 ? closes[closes.length - 2] : undefined;
+  const price = Number(meta?.regularMarketPrice ?? closes[closes.length - 1] ?? 0);
+  // Prefer true prior session close (meta.previousClose or second-to-last daily bar) over chartPreviousClose (which is 5d ago).
   const previousClose = Number(
-    meta?.chartPreviousClose ?? meta?.previousClose ?? 0
+    meta?.previousClose ?? secondLastClose ?? meta?.chartPreviousClose ?? 0
   );
 
   return {
@@ -245,11 +301,15 @@ async function withRetry<T>(
     } catch (error) {
       lastError = error;
 
-      if (attempt < options.attempts) {
+      if (attempt < options.attempts && isTransientMarketError(error)) {
+        const delayMs = process.env.NODE_ENV === "test" ? 1 : 150 * 2 ** (attempt - 1);
         console.warn(
-          `${options.label} failed on attempt ${attempt}; retrying:`,
+          `${options.label} failed on attempt ${attempt}; retrying in ${delayMs}ms:`,
           error
         );
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      } else {
+        break;
       }
     }
   }
@@ -263,10 +323,10 @@ export async function getTechnicalIndicators(
   const cleanSymbol = symbol.trim().toUpperCase();
   const url =
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(cleanSymbol)}` +
-    "?range=1mo&interval=1d";
+    "?range=3mo&interval=1d";
 
   try {
-    const response = await fetchWithTimeout(url);
+    const response = await fetchWithTimeout(url, { headers: YAHOO_HEADERS });
 
     if (!response.ok) {
       return null;
@@ -299,7 +359,7 @@ export async function getTechnicalIndicators(
       recentCloses.reduce((sum, close) => sum + close, 0) / recentCloses.length;
 
     return {
-      sma20: Number(sma20.toFixed(2)),
+      sma20: sma20 >= 1 ? Number(sma20.toFixed(2)) : Number(sma20.toPrecision(4)),
       closeCount: recentCloses.length,
       source: "yahoo-chart-api",
     };
@@ -308,19 +368,47 @@ export async function getTechnicalIndicators(
   }
 }
 
+export function getYahooRange(timeframe: Timeframe): string {
+  if (timeframe === "1d") return "3mo";
+  if (timeframe === "1h") return "1mo";
+  if (timeframe === "15m" || timeframe === "5m") return "5d";
+  return "1d";
+}
+
 export async function getYahooIntradayCandles(
   symbol: string,
   timeframe: Timeframe
 ): Promise<MarketCandle[]> {
   const cleanSymbol = symbol.trim().toUpperCase();
   const interval = getYahooInterval(timeframe);
-  const range = timeframe === "1h" ? "5d" : "1d";
+  const range = getYahooRange(timeframe);
   const url =
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(cleanSymbol)}` +
     `?range=${range}&interval=${interval}`;
 
+  return fetchYahooChartCandles(url);
+}
+
+export async function getYahooHistoricalCandles(
+  symbol: string,
+  lookbackDays: number,
+  timeframe: Timeframe = "1d"
+): Promise<MarketCandle[]> {
+  const cleanSymbol = symbol.trim().toUpperCase();
+  const safeDays = Math.max(1, Math.min(365, Math.round(lookbackDays)));
+  const interval = getYahooInterval(timeframe);
+  const period2 = Math.floor(Date.now() / 1000);
+  const period1 = period2 - safeDays * 86400;
+  const url =
+    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(cleanSymbol)}` +
+    `?period1=${period1}&period2=${period2}&interval=${interval}`;
+
+  return fetchYahooChartCandles(url);
+}
+
+async function fetchYahooChartCandles(url: string): Promise<MarketCandle[]> {
   try {
-    const response = await fetchWithTimeout(url);
+    const response = await fetchWithTimeout(url, { headers: YAHOO_HEADERS });
 
     if (!response.ok) {
       return [];

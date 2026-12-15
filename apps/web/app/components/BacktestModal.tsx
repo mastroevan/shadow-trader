@@ -1,17 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  Activity,
   AlertCircle,
   BarChart2,
-  CheckCircle2,
-  Clock,
-  DollarSign,
   Play,
   RotateCcw,
-  TrendingDown,
   TrendingUp,
   X,
-  XCircle,
 } from 'lucide-react';
 import {
   Area,
@@ -23,60 +17,111 @@ import {
   YAxis,
 } from 'recharts';
 import { API_BASE_URL } from '../constants';
-import { BacktestResult, BacktestStrategy } from '../types';
-import { formatCurrency, formatNumber } from '../utils/formatters';
-import { MiniStat } from './ui/MiniStat';
+import { AssetClass, BacktestResult, BacktestStrategy } from '../types';
+import { apiFetch, apiHeaders, parseJsonSafe, UnauthorizedError } from '../utils/api';
+import { formatCurrency } from '../utils/formatters';
 
 export function BacktestModal({
   symbol,
+  assetClass,
   isOpen,
   onClose,
 }: {
   symbol: string;
+  assetClass?: AssetClass;
   isOpen: boolean;
+  onClose: () => void;
+}) {
+  if (!isOpen) return null;
+  return (
+    <BacktestModalContent
+      key={`${symbol}:${assetClass ?? ''}`}
+      symbol={symbol}
+      assetClass={assetClass}
+      onClose={onClose}
+    />
+  );
+}
+
+function BacktestModalContent({
+  symbol,
+  assetClass,
+  onClose,
+}: {
+  symbol: string;
+  assetClass?: AssetClass;
   onClose: () => void;
 }) {
   const [selectedSymbol, setSelectedSymbol] = useState(symbol || 'NVDA');
   const [strategy, setStrategy] = useState<BacktestStrategy>('BREAKOUT_MOMENTUM');
   const [lookbackDays, setLookbackDays] = useState(60);
   const [riskPercent, setRiskPercent] = useState(1.0);
-  const [initialCapital, setInitialCapital] = useState(10000);
+  const [initialCapital] = useState(10000);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<BacktestResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [canUseSynthetic, setCanUseSynthetic] = useState(false);
 
-  if (!isOpen) return null;
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef(0);
 
-  async function handleRunBacktest() {
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
+  async function handleRunBacktest(allowSynthetic = false) {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const requestId = ++requestIdRef.current;
+
     setRunning(true);
     setError(null);
+    setCanUseSynthetic(false);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/backtest/run`, {
+      const response = await apiFetch(`${API_BASE_URL}/backtest/run`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers: apiHeaders(),
+        signal: controller.signal,
         body: JSON.stringify({
           symbol: selectedSymbol,
+          assetClass,
           strategy,
           lookbackDays,
           initialCapital,
           riskPerTradePercent: riskPercent,
+          allowSynthetic,
         }),
       });
 
+      if (requestId !== requestIdRef.current) return;
+
+      const payload = await parseJsonSafe<BacktestResult & { message?: string; canUseSynthetic?: boolean }>(response);
+
       if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.message || 'Backtest failed to execute.');
+        if (payload?.canUseSynthetic) {
+          setCanUseSynthetic(true);
+        }
+        throw new Error(payload?.message || 'Backtest failed to execute.');
       }
 
-      const data: BacktestResult = await response.json();
-      setResult(data);
+      if (!payload) {
+        throw new Error('Empty backtest response from server.');
+      }
+
+      setResult(payload);
     } catch (err) {
+      if (err instanceof UnauthorizedError) return;
+      if (err instanceof Error && err.name === 'AbortError') return;
+      if (requestId !== requestIdRef.current) return;
       setError(err instanceof Error ? err.message : 'Unknown error during backtest');
     } finally {
-      setRunning(false);
+      if (requestId === requestIdRef.current) {
+        setRunning(false);
+      }
     }
   }
 
@@ -190,7 +235,7 @@ export function BacktestModal({
             <button
               type="button"
               disabled={running}
-              onClick={handleRunBacktest}
+              onClick={() => void handleRunBacktest(false)}
               className="inline-flex min-h-[38px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 text-xs font-bold text-white shadow transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-zinc-400"
             >
               {running ? (
@@ -209,9 +254,21 @@ export function BacktestModal({
         </div>
 
         {error && (
-          <div className="mt-4 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-800 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{error}</span>
+          <div className="mt-4 flex flex-col gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+            {canUseSynthetic && (
+              <button
+                type="button"
+                disabled={running}
+                onClick={() => void handleRunBacktest(true)}
+                className="shrink-0 rounded-lg border border-amber-400 bg-amber-100 px-3 py-1.5 text-xs font-bold text-amber-900 transition hover:bg-amber-200 disabled:opacity-50 dark:border-amber-700 dark:bg-amber-950/70 dark:text-amber-200 dark:hover:bg-amber-900"
+              >
+                Run Deterministic Demo
+              </button>
+            )}
           </div>
         )}
 
@@ -220,24 +277,24 @@ export function BacktestModal({
           <div className="mt-6 space-y-6">
             {result.dataSource === 'SYNTHETIC' && (
               <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-                Demo data: Market candles were unavailable. These results use randomly generated prices and are not historical performance.
+                Demo data: Market candles were unavailable. These results use deterministic synthetic prices and are not historical performance.
               </p>
             )}
             {/* KPI Cards */}
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div className="rounded-xl border border-zinc-200 bg-white p-3.5 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
-                <p className="text-xs font-bold uppercase text-zinc-500">Net Profit & Return</p>
+                <p className="text-xs font-bold uppercase text-zinc-500 dark:text-zinc-400">Net Profit & Return</p>
                 <div className="mt-1 flex items-baseline gap-2">
                   <span
                     className={`text-2xl font-bold ${
-                      result.netProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600'
+                      result.netProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
                     }`}
                   >
                     {formatCurrency(result.netProfit)}
                   </span>
                   <span
                     className={`text-xs font-bold ${
-                      result.netReturnPercent >= 0 ? 'text-emerald-600' : 'text-red-600'
+                      result.netReturnPercent >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
                     }`}
                   >
                     ({result.netReturnPercent > 0 ? '+' : ''}
@@ -247,36 +304,36 @@ export function BacktestModal({
               </div>
 
               <div className="rounded-xl border border-zinc-200 bg-white p-3.5 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
-                <p className="text-xs font-bold uppercase text-zinc-500">Win Rate / Total Trades</p>
+                <p className="text-xs font-bold uppercase text-zinc-500 dark:text-zinc-400">Win Rate / Total Trades</p>
                 <div className="mt-1 flex items-baseline gap-2">
                   <span className="text-2xl font-bold text-zinc-900 dark:text-zinc-50">
                     {result.winRate}%
                   </span>
-                  <span className="text-xs font-semibold text-zinc-500">
+                  <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
                     ({result.wins}W / {result.losses}L of {result.totalTrades})
                   </span>
                 </div>
               </div>
 
               <div className="rounded-xl border border-zinc-200 bg-white p-3.5 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
-                <p className="text-xs font-bold uppercase text-zinc-500">Profit Factor & Drawdown</p>
+                <p className="text-xs font-bold uppercase text-zinc-500 dark:text-zinc-400">Profit Factor & Drawdown</p>
                 <div className="mt-1 flex items-baseline gap-2">
                   <span className="text-2xl font-bold text-zinc-900 dark:text-zinc-50">
                     {result.profitFactor}x
                   </span>
-                  <span className="text-xs font-semibold text-red-500">
+                  <span className="text-xs font-semibold text-red-600 dark:text-red-400">
                     Max DD: {formatCurrency(result.maxDrawdown)} ({result.maxDrawdownPercent}%)
                   </span>
                 </div>
               </div>
 
               <div className="rounded-xl border border-zinc-200 bg-white p-3.5 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
-                <p className="text-xs font-bold uppercase text-zinc-500">Risk-Adjusted Ratios</p>
+                <p className="text-xs font-bold uppercase text-zinc-500 dark:text-zinc-400">Risk-Adjusted Ratios</p>
                 <div className="mt-1 flex items-baseline gap-2">
                   <span className="text-xl font-bold text-zinc-900 dark:text-zinc-50">
                     Sharpe: {result.sharpeRatio}
                   </span>
-                  <span className="text-xs font-semibold text-zinc-500">
+                  <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
                     Sortino: {result.sortinoRatio}
                   </span>
                 </div>
@@ -294,7 +351,9 @@ export function BacktestModal({
                     </h4>
                   </div>
                   <span className="text-xs font-semibold text-zinc-500">
-                    {result.candleCount} candles simulated
+                    {result.candleCount} candles · {result.timeframe} · {result.lookbackDays} days requested
+                    <br />
+                    {result.firstCandleAt.slice(0, 16).replace('T', ' ')} – {result.lastCandleAt.slice(0, 16).replace('T', ' ')} UTC
                   </span>
                 </div>
 
@@ -352,8 +411,8 @@ export function BacktestModal({
               <h4 className="mb-2 text-xs font-bold uppercase text-zinc-500 dark:text-zinc-400">
                 Simulated Trade Replay Log ({result.trades.length} Trades)
               </h4>
-              <div className="max-h-60 overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
-                <table className="w-full text-left text-xs">
+              <div className="max-h-60 overflow-x-auto overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
+                <table className="min-w-[700px] w-full text-left text-xs">
                   <thead className="sticky top-0 bg-zinc-100 text-[11px] font-bold uppercase text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
                     <tr>
                       <th className="px-3 py-2">ID</th>
@@ -393,7 +452,7 @@ export function BacktestModal({
                           {trade.pnlPercent}%
                         </td>
                         <td className="px-3 py-2 font-medium text-zinc-600 dark:text-zinc-400">
-                          {trade.exitReason}
+                          {trade.exitReason.replaceAll('_', ' ')}
                         </td>
                         <td className="px-3 py-2">
                           <span

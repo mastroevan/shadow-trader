@@ -23,6 +23,18 @@ The Python agent is a separate HTTP service. The API calls it through `AGENT_URL
 5. Deploy the API after the agent URL and database URL are set.
 6. Deploy the web app after the API URL and public API key are set.
 
+## P1 client compatibility
+
+Deploy the API, agent and web changes together. Existing broker clients need a fresh order preview before submitting an entry.
+
+1. Call `GET /api/watchlist/:id/broker-preview`. Display the returned symbol, side, connector, simulation status, execution mode, price levels and maximum quantity.
+2. Ask the user to review the terms and choose a positive quantity up to `maxQuantity`. Send `confirmationId`, `executionMode` and that explicit `quantity` to `POST /api/watchlist/:id/broker-execute`. The server selects the connector and price levels.
+3. On HTTP 409, refresh the setup and request a new confirmation. Never automatically resubmit an order. HTTP 422 means the risk gate rejected the setup or size.
+
+Comparison results use `SPLIT` when no option has a strict majority and `INSUFFICIENT` with a null agreement score when fewer than two models succeed. Each successful comparison includes its own risk fields and trace ID.
+
+Backtest responses include the actual first and last candle timestamps in UTC. Coinbase history is limited to 36 pages of 300 completed candles. Missing candles or a larger request produce a data error unless demo fallback was explicitly enabled. Synthetic runs support 30 to 10,800 candles at the displayed interval.
+
 ## Environment Variables
 
 Agent service:
@@ -32,6 +44,8 @@ OPENAI_API_KEY
 AGENT_INTERNAL_KEY=<random shared secret, same value as API service>
 OPENAI_MODEL_FAST=gpt-4o-mini
 OPENAI_MODEL_DEEP=gpt-4o
+GOOGLE_MODEL_FAST=gemini-3.5-flash-lite
+GOOGLE_MODEL_DEEP=gemini-3.8-flash
 SHADOW_TRADER_MODE=fast
 FINNHUB_API_KEY
 ```

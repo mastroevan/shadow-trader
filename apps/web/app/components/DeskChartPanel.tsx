@@ -38,6 +38,7 @@ export function DeskChartPanel({
   lastLiveRefresh,
   candleSource,
   fetchedAt,
+  darkMode = false,
   onRefresh,
 }: {
   symbol: string;
@@ -51,6 +52,7 @@ export function DeskChartPanel({
   lastLiveRefresh: string | null;
   candleSource?: string;
   fetchedAt?: string;
+  darkMode?: boolean;
   onRefresh: () => void;
 }) {
   const chartData = candles.slice(-80).map((candle) => ({
@@ -81,7 +83,9 @@ export function DeskChartPanel({
             <p className="text-5xl font-bold">{formatCurrency(quote?.price)}</p>
             <div
               className={`mb-1 inline-flex items-center gap-2 rounded-full px-3 py-1 text-sm font-bold ${
-                isPositive ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
+                isPositive
+                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300'
               }`}
             >
               {isPositive ? <ArrowUpRight className="h-4 w-4" /> : <ArrowDownRight className="h-4 w-4" />}
@@ -103,19 +107,25 @@ export function DeskChartPanel({
         ) : chartData.length > 2 ? (
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart data={chartData} margin={{ top: 12, right: 16, bottom: 0, left: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#d4d4d8" vertical={false} />
-              <XAxis dataKey="time" minTickGap={26} tick={{ fontSize: 11, fill: '#71717a' }} />
+              <CartesianGrid strokeDasharray="3 3" stroke={darkMode ? '#27272a' : '#d4d4d8'} vertical={false} />
+              <XAxis dataKey="time" minTickGap={26} tick={{ fontSize: 11, fill: darkMode ? '#a1a1aa' : '#71717a' }} />
               <YAxis
                 yAxisId="price"
                 orientation="right"
                 domain={[minClose - padding, maxClose + padding]}
-                tick={{ fontSize: 11, fill: '#71717a' }}
+                tick={{ fontSize: 11, fill: darkMode ? '#a1a1aa' : '#71717a' }}
                 width={72}
                 tickFormatter={(value) => compactCurrency(Number(value))}
               />
               <YAxis yAxisId="volume" hide />
               <Tooltip
-                contentStyle={{ borderRadius: 8, borderColor: '#d4d4d8', fontSize: 12 }}
+                contentStyle={{
+                  borderRadius: 8,
+                  borderColor: darkMode ? '#3f3f46' : '#d4d4d8',
+                  backgroundColor: darkMode ? '#18181b' : '#ffffff',
+                  color: darkMode ? '#f4f4f5' : '#18181b',
+                  fontSize: 12,
+                }}
                 formatter={(value, name) => {
                   if (name === 'volume') return [Number(value).toLocaleString(), 'Volume'];
                   return [formatCurrency(Number(value)), String(name)];
@@ -143,12 +153,12 @@ export function DeskChartPanel({
                 <ReferenceLine
                   yAxisId="price"
                   y={quote.price}
-                  stroke="#18181b"
+                  stroke={darkMode ? '#e4e4e7' : '#18181b'}
                   strokeDasharray="4 4"
                   label={{
                     value: compactCurrency(quote.price),
                     position: 'insideTopRight',
-                    fill: '#18181b',
+                    fill: darkMode ? '#f4f4f5' : '#18181b',
                     fontSize: 11,
                   }}
                 />

@@ -21,11 +21,11 @@ SUPPORTED_PROVIDERS: dict[str, dict[str, Any]] = {
         "name": "Anthropic Claude",
         "env_key": "ANTHROPIC_API_KEY",
         "models": [
-            {"id": "claude-3-5-haiku-20241022", "name": "Claude 3.5 Haiku", "tier": "fast", "description": "Ultra-fast technical setup scanner"},
-            {"id": "claude-3-5-sonnet-20241022", "name": "Claude 3.5 Sonnet", "tier": "deep", "description": "State-of-the-art market context & risk evaluation"},
+            {"id": "claude-haiku-4-5-20251001", "name": "Claude Haiku 4.5", "tier": "fast", "description": "Ultra-fast technical setup scanner"},
+            {"id": "claude-sonnet-4-5-20250929", "name": "Claude Sonnet 4.5", "tier": "deep", "description": "State-of-the-art market context & risk evaluation"},
         ],
-        "default_fast": "claude-3-5-haiku-20241022",
-        "default_deep": "claude-3-5-sonnet-20241022",
+        "default_fast": "claude-haiku-4-5-20251001",
+        "default_deep": "claude-sonnet-4-5-20250929",
     },
     "google": {
         "id": "google",
@@ -33,11 +33,11 @@ SUPPORTED_PROVIDERS: dict[str, dict[str, Any]] = {
         "env_key": "GEMINI_API_KEY",
         "alt_env_key": "GOOGLE_API_KEY",
         "models": [
-            {"id": "gemini-2.0-flash", "name": "Gemini 2.0 Flash", "tier": "fast", "description": "Next-gen low-latency multimodal reasoning"},
-            {"id": "gemini-1.5-pro", "name": "Gemini 1.5 Pro", "tier": "deep", "description": "Deep contextual reasoning & long-window analysis"},
+            {"id": "gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash Lite", "tier": "fast", "description": "Next-gen low-latency multimodal reasoning"},
+            {"id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash", "tier": "deep", "description": "Deep contextual reasoning & long-window analysis"},
         ],
-        "default_fast": "gemini-2.0-flash",
-        "default_deep": "gemini-1.5-pro",
+        "default_fast": "gemini-3.5-flash-lite",
+        "default_deep": "gemini-3.8-flash",
     },
 }
 
@@ -121,6 +121,9 @@ def resolve_provider_and_model(
             raw_model = os.getenv(f"{provider.upper()}_MODEL_FAST", pdata["default_fast"])
         model = validate_model_name(raw_model)
 
+    if provider == "google":
+        # Retired aliases still occur in existing deployments and saved selections.
+        model = {"gemini-2.5-flash": "gemini-3.5-flash-lite", "gemini-2.5-pro": "gemini-3.8-flash"}.get(model, model)
     return provider, model, mode
 
 

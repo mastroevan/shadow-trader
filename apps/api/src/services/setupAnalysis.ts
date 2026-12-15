@@ -4,7 +4,7 @@ import { getCandleSource, getMarketSnapshot, isValidMarketQuote } from "./market
 import { createThesisRecord } from "./theses";
 import { fetchWithTimeout } from "../utils/fetchWithTimeout";
 import { generateSignals } from "../utils/signals";
-import { getAliasSuggestion, resolveInstrument } from "../utils/symbols";
+import { getAliasSuggestion, isValidTickerFormat, resolveInstrument } from "../utils/symbols";
 import type {
   Instrument,
   MarketNewsItem,
@@ -35,6 +35,7 @@ export type ModelComparisonItem = {
   model: string;
   success: boolean;
   thesis?: Record<string, unknown>;
+  riskFields?: DerivedTradeRiskFields;
   error?: string;
 };
 
@@ -42,9 +43,11 @@ export type ModelConsensus = {
   symbol: string;
   majorityBias: string;
   majorityDirection: string;
-  agreementScore: number;
+  agreementScore: number | null;
   averageConfidence: number;
   modelsCompared: number;
+  totalTargets?: number;
+  failedTargets?: number;
   divergenceDetected: boolean;
 };
 
@@ -54,6 +57,11 @@ export type SetupComparisonResult = {
   comparisons: ModelComparisonItem[];
   quote: MarketQuote;
   candles: MarketSnapshot["candles"];
+  signalDetails?: ReturnType<typeof generateSignals>;
+  signals?: string[];
+  news?: MarketNewsItem[];
+  instrument?: Instrument;
+  candleSource: ReturnType<typeof getCandleSource>;
 };
 
 export type DerivedTradeRiskFields = {
@@ -113,6 +121,9 @@ export async function analyzeSetup(input: SetupAnalysisInput): Promise<SetupAnal
     });
   }
 
+  if (!isValidTickerFormat(originalInput)) {
+    throw new SetupAnalysisError(400, { error: "INVALID_SYMBOL", message: "Invalid ticker format." });
+  }
   const instrument = resolveInstrument({
     symbol: originalInput,
     assetClass: input.assetClass,
@@ -144,6 +155,7 @@ export async function analyzeSetup(input: SetupAnalysisInput): Promise<SetupAnal
     quote,
     candles,
     news,
+    technicals,
   });
 
   const newsSignals = news.slice(0, 5).map((item) => {
@@ -166,6 +178,7 @@ export async function analyzeSetup(input: SetupAnalysisInput): Promise<SetupAnal
     candles,
     signals,
     signalDetails,
+    technicals,
     news,
     news_context: newsSignals.join("\n"),
   };
@@ -235,18 +248,21 @@ export function deriveTradeRiskFields(
 ): DerivedTradeRiskFields {
   const volumeSignal = signals.find((signal) => signal.type === "VOLUME_SPIKE");
   const volumeRatio = typeof volumeSignal?.value === "number" ? volumeSignal.value : null;
-  const trendSignals = signals
+  // Measure directional coherence across signed trend signals so opposing signals cancel out.
+  const signedTrendSignals = signals
     .filter((signal) =>
       ["INTRADAY_MOMENTUM", "EMA_ALIGNMENT", "VWAP_POSITION"].includes(signal.type ?? "")
     )
     .map((signal) =>
-      typeof signal.value === "number" ? Math.min(Math.abs(signal.value) / 2, 1) : 0
+      typeof signal.value === "number" && Number.isFinite(signal.value)
+        ? Math.max(-1, Math.min(1, signal.value / 2))
+        : 0
     );
   const trendStrength =
-    trendSignals.length > 0
+    signedTrendSignals.length > 0
       ? Number(
-          (
-            trendSignals.reduce((sum, value) => sum + value, 0) / trendSignals.length
+          Math.abs(
+            signedTrendSignals.reduce((sum, value) => sum + value, 0) / signedTrendSignals.length
           ).toFixed(2)
         )
       : null;
@@ -545,27 +561,29 @@ export async function getAgentModelRegistry() {
         id: "anthropic",
         name: "Anthropic Claude",
         is_configured: Boolean(process.env.ANTHROPIC_API_KEY),
-        default_fast: "claude-3-5-haiku-20241022",
-        default_deep: "claude-3-5-sonnet-20241022",
+        default_fast: "claude-haiku-4-5-20251001",
+        default_deep: "claude-sonnet-4-5-20250929",
         models: [
-          { id: "claude-3-5-haiku-20241022", name: "Claude 3.5 Haiku", tier: "fast" },
-          { id: "claude-3-5-sonnet-20241022", name: "Claude 3.5 Sonnet", tier: "deep" },
+          { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5", tier: "fast" },
+          { id: "claude-sonnet-4-5-20250929", name: "Claude Sonnet 4.5", tier: "deep" },
         ],
       },
       {
         id: "google",
         name: "Google Gemini",
         is_configured: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
-        default_fast: "gemini-2.0-flash",
-        default_deep: "gemini-1.5-pro",
+        default_fast: "gemini-3.5-flash-lite",
+        default_deep: "gemini-3.8-flash",
         models: [
-          { id: "gemini-2.0-flash", name: "Gemini 2.0 Flash", tier: "fast" },
-          { id: "gemini-1.5-pro", name: "Gemini 1.5 Pro", tier: "deep" },
+          { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash Lite", tier: "fast" },
+          { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", tier: "deep" },
         ],
       },
     ],
   };
 }
+
+export const MAX_COMPARE_TARGETS = 5;
 
 export async function compareSetups(input: {
   symbol: string;
@@ -582,6 +600,37 @@ export async function compareSetups(input: {
     });
   }
 
+  const requestedTargets =
+    Array.isArray(input.targets) && input.targets.length > 0
+      ? input.targets
+      : [
+          { provider: "openai", model: "gpt-4o-mini" },
+          { provider: "anthropic", model: "claude-haiku-4-5-20251001" },
+          { provider: "google", model: "gemini-3.5-flash-lite" },
+        ];
+
+  if (requestedTargets.length > MAX_COMPARE_TARGETS) {
+    throw new SetupAnalysisError(400, {
+      error: "TOO_MANY_TARGETS",
+      message: `At most ${MAX_COMPARE_TARGETS} models can be compared at once.`,
+    });
+  }
+
+  const targets = requestedTargets.map((target) => {
+    const provider = typeof target?.provider === "string" ? target.provider.trim().toLowerCase() : "";
+    const model = typeof target?.model === "string" && target.model.trim() ? target.model.trim() : undefined;
+    if (!provider) {
+      throw new SetupAnalysisError(400, {
+        error: "INVALID_COMPARE_TARGET",
+        message: "Each comparison target must specify a provider.",
+      });
+    }
+    return { provider, ...(model ? { model } : {}) };
+  });
+
+  if (!isValidTickerFormat(originalInput)) {
+    throw new SetupAnalysisError(400, { error: "INVALID_SYMBOL", message: "Invalid ticker format." });
+  }
   const instrument = resolveInstrument({
     symbol: originalInput,
     assetClass: input.assetClass,
@@ -600,7 +649,7 @@ export async function compareSetups(input: {
     });
   }
 
-  const signalDetails = generateSignals({ instrument, quote, candles, news });
+  const signalDetails = generateSignals({ instrument, quote, candles, news, technicals });
   const newsSignals = news.slice(0, 5).map((item) => `Headline from ${item.source}: ${item.headline}. ${item.summary}`);
   const signals = [
     ...signalDetails.map((signal) => `${signal.label}: ${signal.value}. ${signal.interpretation}`),
@@ -615,22 +664,16 @@ export async function compareSetups(input: {
     candles,
     signals,
     signalDetails,
+    technicals,
     news,
     news_context: newsSignals.join("\n"),
   };
 
-  const targets = input.targets && input.targets.length > 0
-    ? input.targets
-    : [
-        { provider: "openai", model: "gpt-4o-mini" },
-        { provider: "anthropic", model: "claude-3-5-haiku-20241022" },
-        { provider: "google", model: "gemini-2.0-flash" },
-      ];
-
   const compareUrl = AGENT_URL.replace(/\/analyze\/?$/, "/analyze/compare");
 
+  let res: Response;
   try {
-    const res = await fetchWithTimeout(
+    res = await fetchWithTimeout(
       compareUrl,
       {
         method: "POST",
@@ -642,69 +685,64 @@ export async function compareSetups(input: {
       },
       getSafeAgentTimeout()
     );
-
-    if (res.ok) {
-      const data = (await res.json()) as {
-        symbol: string;
-        consensus: ModelConsensus;
-        comparisons: ModelComparisonItem[];
-      };
-      return {
-        symbol: data.symbol,
-        consensus: data.consensus,
-        comparisons: data.comparisons,
-        quote,
-        candles,
-      };
-    }
   } catch (err) {
-    console.warn("Direct agent comparison failed; generating synthesized comparison:", err);
+    throw new SetupAnalysisError(502, {
+      error: "AGENT_COMPARE_UNREACHABLE",
+      message:
+        err instanceof Error
+          ? `AI agent comparison service could not be reached: ${err.message}`
+          : "AI agent comparison service could not be reached.",
+      symbol,
+    });
   }
 
-  // Synthesized fallback comparison across requested targets
-  const fallback = buildFallbackThesis(
-    {
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const detail =
+      typeof errBody.detail === "string"
+        ? errBody.detail
+        : typeof errBody.message === "string"
+          ? errBody.message
+          : `Agent comparison failed with status ${res.status}.`;
+    throw new SetupAnalysisError(res.status >= 400 && res.status < 500 ? res.status : 502, {
+      error: "AGENT_COMPARE_FAILED",
+      message: detail,
       symbol,
-      instrument,
-      quote,
-      candles,
-      signals: signalDetails,
-      signalStrings: signals,
-      news,
-      technicals,
-      agentPayload: analysisPayload,
-    },
-    `fallback-${randomUUID()}`
-  );
+    });
+  }
 
-  const comparisons: ModelComparisonItem[] = targets.map((t) => ({
-    provider: t.provider,
-    model: t.model || "default",
-    success: true,
-    thesis: {
-      ...fallback,
-      provider: t.provider,
-      model: t.model || "default",
-      confidenceScore: Math.round((0.72 + (t.provider === "openai" ? 0.05 : t.provider === "anthropic" ? 0.03 : 0.01)) * 100) / 100,
-    },
-  }));
-
-  const consensus: ModelConsensus = {
-    symbol,
-    majorityBias: (fallback.setup?.bias as string) || "LONG",
-    majorityDirection: fallback.direction || "BULLISH",
-    agreementScore: 1.0,
-    averageConfidence: 0.74,
-    modelsCompared: comparisons.length,
-    divergenceDetected: false,
+  const data = (await res.json()) as {
+    symbol?: string;
+    consensus?: ModelConsensus;
+    comparisons?: ModelComparisonItem[];
   };
+
+  if (!data || !data.consensus || !Array.isArray(data.comparisons)) {
+    throw new SetupAnalysisError(502, {
+      error: "INVALID_AGENT_COMPARE_RESPONSE",
+      message: "AI agent returned an invalid model comparison payload.",
+      symbol,
+    });
+  }
 
   return {
     symbol,
-    consensus,
-    comparisons,
+    consensus: data.consensus,
+    comparisons: data.comparisons.map(item => {
+      if (!item.success || !item.thesis) return item;
+      return {
+        ...item,
+        thesis: { ...item.thesis, traceId: randomUUID() },
+        riskFields: deriveTradeRiskFields(item.thesis, signalDetails),
+      };
+    }),
     quote,
     candles,
+    signalDetails,
+    signals,
+    news,
+    candleSource: getCandleSource(instrument),
+    instrument,
   };
 }
 

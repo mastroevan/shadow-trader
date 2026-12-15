@@ -1,6 +1,7 @@
 import { analyzeSetup, getThesisNumber, getThesisString } from "./setupAnalysis";
 import { upsertWatchlistEntry } from "./watchlist";
 import type { AssetClass } from "../types/market";
+import { isCryptoInstrument } from "../utils/symbols";
 
 type StartupScanCandidate = {
   symbol: string;
@@ -81,6 +82,15 @@ export async function runStartupScan(): Promise<StartupScanResult> {
       const confidenceScore = normalizeConfidenceScore(
         getThesisNumber(analysis.thesis, "confidenceScore")
       );
+
+      if (analysis.agentStatus === "RULE_BASED_FALLBACK") {
+        result.skipped.push({
+          symbol: analysis.meta.symbol,
+          confidenceScore,
+          reason: "RULE_BASED_FALLBACK",
+        });
+        continue;
+      }
 
       if (confidenceScore === null || confidenceScore < threshold) {
         result.skipped.push({
@@ -178,7 +188,7 @@ function parseTickerList(value: string | undefined, fallback: string[]) {
     .filter(Boolean);
 }
 
-function parseMixedTickerList(value: string | undefined): StartupScanCandidate[] {
+export function parseMixedTickerList(value: string | undefined): StartupScanCandidate[] {
   if (!value) return [];
 
   return value
@@ -198,13 +208,17 @@ function parseMixedTickerList(value: string | undefined): StartupScanCandidate[]
 
       return {
         symbol: raw,
-        assetClass: raw.includes("/") || raw.includes("-") ? "crypto" : "stock",
+        assetClass: isCryptoInstrument(raw) ? "crypto" : "stock",
       };
     });
 }
 
-function getConfidenceThreshold() {
-  return normalizeConfidenceScore(Number(process.env.STARTUP_SCAN_MIN_CONFIDENCE)) ?? 0.75;
+export function getConfidenceThreshold() {
+  const raw = process.env.STARTUP_SCAN_MIN_CONFIDENCE?.trim();
+  if (!raw) return 0.75;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0.75;
+  return normalizeConfidenceScore(parsed) ?? 0.75;
 }
 
 function normalizeConfidenceScore(score: number | null): number | null {

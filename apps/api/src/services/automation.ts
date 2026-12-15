@@ -1,5 +1,6 @@
 import { getFinnhubQuote } from "./finnhub";
 import {
+  calculatePaperTradeProfit,
   listTradeEntries,
   listWatchlistEntries,
   markWatchlistEntryPendingConfirmation,
@@ -10,6 +11,9 @@ import {
 import { closeBrokerTrade, syncBrokerTrade } from "./brokers/brokerManager";
 import { getCryptoQuote } from "./marketSnapshot/crypto";
 import { resolveInstrument } from "../utils/symbols";
+import { parsePriceLevels } from "../utils/priceLevels";
+
+export { parsePriceLevels };
 
 export type AutomationAction =
   | {
@@ -62,8 +66,26 @@ export type AutomationRunResult = {
 };
 
 const DEFAULT_ENTRY_MOVE_PCT = 0.01;
+const NOTIFICATION_TIMEOUT_MS = 5_000;
+const NOTIFICATION_MAX_ATTEMPTS = 2;
 
-export async function runTriggerAutomation(): Promise<AutomationRunResult> {
+let activeAutomationRun: Promise<AutomationRunResult> | null = null;
+
+export function runTriggerAutomation(): Promise<AutomationRunResult> {
+  if (activeAutomationRun) {
+    return activeAutomationRun;
+  }
+
+  const runPromise = executeTriggerAutomation().finally(() => {
+    if (activeAutomationRun === runPromise) {
+      activeAutomationRun = null;
+    }
+  });
+  activeAutomationRun = runPromise;
+  return runPromise;
+}
+
+async function executeTriggerAutomation(): Promise<AutomationRunResult> {
   const ranAt = new Date().toISOString();
   const [watchlistEntries, tradeEntries] = await Promise.all([
     listWatchlistEntries(),
@@ -90,6 +112,7 @@ export async function runTriggerAutomation(): Promise<AutomationRunResult> {
 
       const levels = getTradeLevels(entry, price);
       const pending = await markWatchlistEntryPendingConfirmation(entry.id, {
+        expectedUpdatedAt: entry.updatedAt,
         triggerPrice: price,
         triggerReason: trigger.reason,
       });
@@ -138,14 +161,19 @@ export async function runTriggerAutomation(): Promise<AutomationRunResult> {
       const marked = await updatePaperTradeEntry(trade.id, {
         currentPrice: price,
       });
-      const currentTrade = marked ?? trade;
+      if (!marked) {
+        // Trade was concurrently modified, closed, or transitioned to Closing.
+        continue;
+      }
+      const currentTrade = marked;
       const exit = evaluateExitTrigger(currentTrade, price);
 
       if (currentTrade.stopLossHit) {
         const stopReason =
           exit.reason ||
           `price ${formatPrice(price)} reached stop ${formatPrice(currentTrade.stopLoss)}`;
-        const closed = await closeBrokerTrade(trade.id, "Loss", {
+        const stopOutcome = deriveStopOutcome(currentTrade, price);
+        const closed = await closeBrokerTrade(trade.id, stopOutcome, {
           exitPrice: price,
           notes: `Automation closed this paper trade at stop loss: ${stopReason}`,
         });
@@ -197,16 +225,24 @@ export async function runTriggerAutomation(): Promise<AutomationRunResult> {
 
 export function evaluateEntryTrigger(entry: WatchlistEntry, price: number) {
   const direction = getDirection(entry.direction);
+  const pullback = isPullbackSetup(entry);
   const explicitLevel = selectEntryLevel(entry, direction);
 
   if (explicitLevel !== null) {
-    const crossed =
-      direction === "short" ? price <= explicitLevel : price >= explicitLevel;
+    const crossed = pullback
+      ? direction === "short"
+        ? price >= explicitLevel
+        : price <= explicitLevel
+      : direction === "short"
+        ? price <= explicitLevel
+        : price >= explicitLevel;
 
     return {
       triggered: crossed,
       reason: crossed
-        ? `price ${formatPrice(price)} crossed entry level ${formatPrice(explicitLevel)}`
+        ? pullback
+          ? `price ${formatPrice(price)} reached pullback entry level ${formatPrice(explicitLevel)}`
+          : `price ${formatPrice(price)} crossed entry level ${formatPrice(explicitLevel)}`
         : "",
     };
   }
@@ -216,16 +252,14 @@ export function evaluateEntryTrigger(entry: WatchlistEntry, price: number) {
   }
 
   const threshold = getEntryMovePct();
-  const triggerPrice =
-    direction === "short"
-      ? entry.startPrice * (1 - threshold)
-      : entry.startPrice * (1 + threshold);
-  const crossed = direction === "short" ? price <= triggerPrice : price >= triggerPrice;
+  const movesDown = pullback ? direction === "long" : direction === "short";
+  const triggerPrice = entry.startPrice * (movesDown ? 1 - threshold : 1 + threshold);
+  const crossed = movesDown ? price <= triggerPrice : price >= triggerPrice;
 
   return {
     triggered: crossed,
     reason: crossed
-      ? `price ${formatPrice(price)} moved ${formatPercent(threshold)} in the thesis direction from start price ${formatPrice(entry.startPrice)}`
+      ? `price ${formatPrice(price)} moved ${formatPercent(threshold)} ${movesDown ? "down" : "up"} from start price ${formatPrice(entry.startPrice)}`
       : "",
   };
 }
@@ -251,9 +285,10 @@ export function evaluateExitTrigger(trade: TradeEntry, price: number) {
       direction === "short" ? price >= trade.stopLoss : price <= trade.stopLoss;
 
     if (hitStop) {
+      const outcome = deriveStopOutcome(trade, price);
       return {
         triggered: true,
-        outcome: "Loss" as const,
+        outcome,
         reason: `price ${formatPrice(price)} reached stop ${formatPrice(trade.stopLoss)}`,
       };
     }
@@ -262,40 +297,127 @@ export function evaluateExitTrigger(trade: TradeEntry, price: number) {
   return { triggered: false, outcome: "Loss" as const, reason: "" };
 }
 
+function deriveStopOutcome(trade: TradeEntry, price: number): "Win" | "Loss" {
+  const profit = calculatePaperTradeProfit(trade, price);
+  if (profit.profitLoss !== null) {
+    return profit.profitLoss >= 0 ? "Win" : "Loss";
+  }
+  return "Loss";
+}
+
 function getTradeLevels(entry: WatchlistEntry, triggerPrice: number) {
   return {
     entryPrice: triggerPrice,
-    stop: parsePriceLevels(entry.stopLossTrigger)[0] ?? null,
-    target: parsePriceLevels(entry.takeProfitTrigger)[0] ?? null,
+    stop: entry.stopLoss ?? parsePriceLevels(entry.stopLossTrigger)[0] ?? null,
+    target: entry.takeProfit ?? parsePriceLevels(entry.takeProfitTrigger)[0] ?? null,
   };
 }
 
-async function sendTriggerNotification(
+export type TriggerNotificationResult = {
+  delivered: boolean;
+  channel?: "discord" | "twilio";
+  attempts: number;
+  errors: string[];
+};
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = NOTIFICATION_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function deliverWithRetry(
+  channel: "discord" | "twilio",
+  url: string,
+  init: RequestInit,
+  options?: { timeoutMs?: number; retryDelayMs?: number }
+): Promise<{ ok: boolean; attempts: number; error?: string }> {
+  const timeoutMs = options?.timeoutMs ?? NOTIFICATION_TIMEOUT_MS;
+  const retryDelayMs = options?.retryDelayMs ?? 150;
+  let lastError = `${channel} delivery failed`;
+
+  for (let attempt = 1; attempt <= NOTIFICATION_MAX_ATTEMPTS; attempt++) {
+    try {
+      const response = await fetchWithTimeout(url, init, timeoutMs);
+      if (response.ok) {
+        return { ok: true, attempts: attempt };
+      }
+      lastError = `${channel} responded with HTTP ${response.status}`;
+      const retryable = response.status === 429 || response.status >= 500;
+      if (!retryable || attempt >= NOTIFICATION_MAX_ATTEMPTS) {
+        return { ok: false, attempts: attempt, error: lastError };
+      }
+    } catch (error) {
+      lastError =
+        error instanceof Error && error.name === "AbortError"
+          ? `${channel} timed out after ${timeoutMs}ms`
+          : error instanceof Error
+            ? `${channel} error: ${error.message}`
+            : `${channel} request failed`;
+      if (attempt >= NOTIFICATION_MAX_ATTEMPTS) {
+        return { ok: false, attempts: attempt, error: lastError };
+      }
+    }
+    if (retryDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    }
+  }
+
+  return { ok: false, attempts: NOTIFICATION_MAX_ATTEMPTS, error: lastError };
+}
+
+export async function sendTriggerNotification(
   entry: WatchlistEntry,
-  levels: { entryPrice: number; stop: number | null; target: number | null }
-) {
+  levels: { entryPrice: number; stop: number | null; target: number | null },
+  options?: { timeoutMs?: number; retryDelayMs?: number }
+): Promise<TriggerNotificationResult> {
   const message = [
     `Trade setup triggered: ${entry.symbol}`,
     `Entry: ${formatPrice(levels.entryPrice)} | Stop: ${formatPrice(levels.stop)} | Target: ${formatPrice(levels.target)}`,
   ].join("\n");
 
-  try {
-    if (process.env.DISCORD_WEBHOOK_URL) {
-      await fetch(process.env.DISCORD_WEBHOOK_URL, {
+  const errors: string[] = [];
+  let totalAttempts = 0;
+
+  if (process.env.DISCORD_WEBHOOK_URL) {
+    const discordResult = await deliverWithRetry(
+      "discord",
+      process.env.DISCORD_WEBHOOK_URL,
+      {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content: message }),
-      });
-      return;
+      },
+      options
+    );
+    totalAttempts += discordResult.attempts;
+    if (discordResult.ok) {
+      return { delivered: true, channel: "discord", attempts: totalAttempts, errors };
     }
+    if (discordResult.error) {
+      errors.push(discordResult.error);
+      console.warn(`Discord trigger notification failed for ${entry.symbol}:`, discordResult.error);
+    }
+  }
 
-    const accountSid = process.env.TWILIO_ACCOUNT_SID;
-    const authToken = process.env.TWILIO_AUTH_TOKEN;
-    const from = process.env.TWILIO_FROM_NUMBER;
-    const to = process.env.TWILIO_TO_NUMBER;
+  const accountSid = process.env.TWILIO_ACCOUNT_SID;
+  const authToken = process.env.TWILIO_AUTH_TOKEN;
+  const from = process.env.TWILIO_FROM_NUMBER;
+  const to = process.env.TWILIO_TO_NUMBER;
 
-    if (accountSid && authToken && from && to) {
-      await fetch(`https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`, {
+  if (accountSid && authToken && from && to) {
+    const twilioResult = await deliverWithRetry(
+      "twilio",
+      `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`,
+      {
         method: "POST",
         headers: {
           Authorization: `Basic ${Buffer.from(`${accountSid}:${authToken}`).toString("base64")}`,
@@ -306,11 +428,20 @@ async function sendTriggerNotification(
           To: to,
           Body: message,
         }),
-      });
+      },
+      options
+    );
+    totalAttempts += twilioResult.attempts;
+    if (twilioResult.ok) {
+      return { delivered: true, channel: "twilio", attempts: totalAttempts, errors };
     }
-  } catch (error) {
-    console.warn(`Trigger notification failed for ${entry.symbol}:`, error);
+    if (twilioResult.error) {
+      errors.push(twilioResult.error);
+      console.warn(`Twilio trigger notification failed for ${entry.symbol}:`, twilioResult.error);
+    }
   }
+
+  return { delivered: false, attempts: totalAttempts, errors };
 }
 
 async function getLatestPrice(symbol: string): Promise<number> {
@@ -327,7 +458,31 @@ async function getLatestPrice(symbol: string): Promise<number> {
   return quote.price;
 }
 
+export function isPullbackSetup(entry: WatchlistEntry): boolean {
+  const triggerType = (entry.triggerType ?? "").toUpperCase();
+  if (
+    triggerType.includes("PULLBACK") ||
+    triggerType.includes("RETEST") ||
+    triggerType.includes("DIP") ||
+    triggerType.includes("MEAN_REVERSION") ||
+    triggerType.includes("SUPPORT")
+  ) {
+    return true;
+  }
+
+  const text = `${entry.entryTrigger ?? ""} ${entry.entryZone ?? ""}`.toLowerCase();
+  return /\b(pullback|retest|dip|retrace|retracement|bounce|support|vwap pullback|buy below|short rally|sell rally|sell bounce|short resistance|sell above)\b/.test(
+    text
+  );
+}
+
 export function selectEntryLevel(entry: WatchlistEntry, direction: "long" | "short") {
+  // Older records also copied startPrice into entryPrice when a level was missing.
+  const explicit = entry.entryPriceSource === "explicit" ||
+    (entry.entryPriceSource == null && entry.entryPrice !== entry.startPrice);
+  if (explicit && typeof entry.entryPrice === "number" && Number.isFinite(entry.entryPrice) && entry.entryPrice > 0) {
+    return entry.entryPrice;
+  }
   const levels = [
     ...parsePriceLevels(entry.entryTrigger),
     ...parsePriceLevels(entry.entryZone),
@@ -340,41 +495,21 @@ export function selectEntryLevel(entry: WatchlistEntry, direction: "long" | "sho
   }
 
   const startPrice = entry.startPrice;
-  const directionalLevels = levels.filter((level) =>
-    direction === "short" ? level <= startPrice : level >= startPrice
-  );
-  const candidates = directionalLevels.length > 0 ? directionalLevels : levels;
+  const pullback = isPullbackSetup(entry);
+  const directionalLevels = levels.filter((level) => {
+    if (pullback) {
+      return direction === "short" ? level >= startPrice : level <= startPrice;
+    }
+    return direction === "short" ? level <= startPrice : level >= startPrice;
+  });
+
   if (directionalLevels.length === 0) return null;
 
-  return candidates.reduce((closest, level) =>
+  return directionalLevels.reduce((closest, level) =>
     Math.abs(level - startPrice) < Math.abs(closest - startPrice)
       ? level
       : closest
   );
-}
-
-export function parsePriceLevels(value?: string): number[] {
-  if (!value) return [];
-
-  const matches = value.matchAll(/\$?\b\d+(?:,\d{3})*(?:\.\d+)?\b/g);
-  const levels: number[] = [];
-
-  for (const match of matches) {
-    const raw = match[0];
-    const nextCharacter = value[Number(match.index) + raw.length]?.toLowerCase();
-
-    if (nextCharacter === "%" || nextCharacter === "r" || nextCharacter === "x") {
-      continue;
-    }
-
-    const level = Number(raw.replace(/[$,]/g, ""));
-
-    if (Number.isFinite(level) && level > 0) {
-      levels.push(level);
-    }
-  }
-
-  return levels;
 }
 
 function getDirection(direction: string): "long" | "short" {

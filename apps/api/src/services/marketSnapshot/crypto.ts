@@ -1,6 +1,13 @@
 import { fetchWithTimeout } from "../../utils/fetchWithTimeout";
 import { getFinnhubCryptoNews } from "../finnhub";
-import type { Instrument, MarketCandle, MarketNewsItem, MarketQuote, TechnicalIndicators, Timeframe } from "../../types/market";
+import type {
+  Instrument,
+  MarketCandle,
+  MarketNewsItem,
+  MarketQuote,
+  TechnicalIndicators,
+  Timeframe,
+} from "../../types/market";
 
 type CoinbaseTickerResponse = {
   price?: string;
@@ -18,7 +25,7 @@ type CoinbaseStatsResponse = {
   last?: string;
 };
 
-type CoinbaseCandle = [
+export type CoinbaseCandle = [
   time: number,
   low: number,
   high: number,
@@ -28,17 +35,35 @@ type CoinbaseCandle = [
 ];
 
 const COINBASE_EXCHANGE_BASE_URL = "https://api.exchange.coinbase.com";
+const COINBASE_MAX_CANDLES_PER_REQUEST = 300;
 
-export async function getCryptoQuote(instrument: Instrument): Promise<MarketQuote> {
+export async function getCryptoDailyCandles(instrument: Instrument): Promise<CoinbaseCandle[]> {
+  if (!instrument.baseAsset || !instrument.quoteAsset) {
+    return [];
+  }
+  try {
+    return await getCoinbaseCandles(getCoinbaseProductId(instrument), 86400);
+  } catch {
+    return [];
+  }
+}
+
+export async function getCryptoQuote(
+  instrument: Instrument,
+  prefetchedDailyCandles?: CoinbaseCandle[]
+): Promise<MarketQuote> {
   if (!instrument.baseAsset || !instrument.quoteAsset) {
     throw new Error("Crypto instruments require baseAsset and quoteAsset.");
   }
 
   const productId = getCoinbaseProductId(instrument);
+  const encodedId = encodeURIComponent(productId);
   const [ticker, stats, candles] = await Promise.all([
-    getCoinbaseJson<CoinbaseTickerResponse>(`/products/${productId}/ticker`),
-    getCoinbaseJson<CoinbaseStatsResponse>(`/products/${productId}/stats`),
-    getCoinbaseCandles(productId, 86400),
+    getCoinbaseJson<CoinbaseTickerResponse>(`/products/${encodedId}/ticker`),
+    getCoinbaseJson<CoinbaseStatsResponse>(`/products/${encodedId}/stats`),
+    prefetchedDailyCandles !== undefined
+      ? Promise.resolve(prefetchedDailyCandles)
+      : getCoinbaseCandles(productId, 86400),
   ]);
   const latestCandle = candles[0];
   const previousCandle = candles[1];
@@ -47,7 +72,10 @@ export async function getCryptoQuote(instrument: Instrument): Promise<MarketQuot
   const open = toNumber(latestCandle?.[3]) || toNumber(stats.open) || price;
   const high = toNumber(stats.high) || toNumber(latestCandle?.[2]) || price;
   const low = toNumber(stats.low) || toNumber(latestCandle?.[1]) || price;
-  const timestamp = ticker.time ? Math.floor(new Date(ticker.time).getTime() / 1000) : latestCandle?.[0] ?? 0;
+  const parsedTickerTime = ticker.time ? Date.parse(ticker.time) : Number.NaN;
+  const timestamp = Number.isFinite(parsedTickerTime)
+    ? Math.floor(parsedTickerTime / 1000)
+    : latestCandle?.[0] ?? 0;
 
   return {
     source: "coinbase-exchange",
@@ -78,14 +106,18 @@ export async function getCryptoNews(instrument: Instrument): Promise<MarketNewsI
 }
 
 export async function getCryptoTechnicalIndicators(
-  instrument: Instrument
+  instrument: Instrument,
+  prefetchedDailyCandles?: CoinbaseCandle[]
 ): Promise<TechnicalIndicators | null> {
   if (!instrument.baseAsset || !instrument.quoteAsset) {
     return null;
   }
 
   try {
-    const candles = await getCoinbaseCandles(getCoinbaseProductId(instrument), 86400);
+    const candles =
+      prefetchedDailyCandles !== undefined
+        ? prefetchedDailyCandles
+        : await getCoinbaseCandles(getCoinbaseProductId(instrument), 86400);
     const closes = candles
       .map((candle) => candle[4])
       .filter((close) => Number.isFinite(close) && close > 0)
@@ -98,7 +130,7 @@ export async function getCryptoTechnicalIndicators(
     const sma20 = closes.reduce((sum, close) => sum + close, 0) / closes.length;
 
     return {
-      sma20: Number(sma20.toFixed(2)),
+      sma20: sma20 >= 1 ? Number(sma20.toFixed(2)) : Number(sma20.toPrecision(4)),
       closeCount: closes.length,
       source: "coinbase-exchange",
     };
@@ -107,30 +139,82 @@ export async function getCryptoTechnicalIndicators(
   }
 }
 
-export async function getCryptoCandles(instrument: Instrument): Promise<MarketCandle[]> {
+export async function getCryptoCandles(
+  instrument: Instrument,
+  prefetchedDailyCandles?: CoinbaseCandle[]
+): Promise<MarketCandle[]> {
   if (!instrument.baseAsset || !instrument.quoteAsset) {
     return [];
   }
 
   try {
-    const candles = await getCoinbaseCandles(
-      getCoinbaseProductId(instrument),
-      getCoinbaseGranularity(instrument.timeframe)
-    );
+    const candles =
+      instrument.timeframe === "1d" && prefetchedDailyCandles !== undefined
+        ? prefetchedDailyCandles
+        : await getCoinbaseCandles(
+            getCoinbaseProductId(instrument),
+            getCoinbaseGranularity(instrument.timeframe)
+          );
 
-    return candles
-      .map((candle) => ({
-        timestamp: candle[0],
-        low: candle[1],
-        high: candle[2],
-        open: candle[3],
-        close: candle[4],
-        volume: candle[5],
-      }))
-      .sort((a, b) => a.timestamp - b.timestamp);
+    return toMarketCandles(candles);
   } catch {
     return [];
   }
+}
+
+export async function getCryptoHistoricalCandles(
+  instrument: Instrument,
+  lookbackDays: number,
+  timeframe: Timeframe = "1d"
+): Promise<MarketCandle[]> {
+  if (!instrument.baseAsset || !instrument.quoteAsset) {
+    return [];
+  }
+
+  const productId = getCoinbaseProductId(instrument);
+  const granularity = getCoinbaseGranularity(timeframe);
+  const safeDays = Math.max(1, Math.min(365, Math.round(lookbackDays)));
+  // Only completed candles, with half-open page boundaries. Reject expensive
+  // requests up front instead of silently returning the last few pages.
+  const expected = safeDays * 86400 / granularity;
+  const maxPages = 36;
+  if (expected > maxPages * COINBASE_MAX_CANDLES_PER_REQUEST) {
+    throw new Error(`Coinbase history exceeds ${maxPages} pages. Choose a shorter lookback or longer timeframe.`);
+  }
+  const endSec = Math.floor(Date.now() / (1000 * granularity)) * granularity;
+  const startSec = endSec - safeDays * 86400;
+  const maxSpanSec = COINBASE_MAX_CANDLES_PER_REQUEST * granularity;
+  const byTimestamp = new Map<number, CoinbaseCandle>();
+  for (let end = endSec; end > startSec; end -= maxSpanSec) {
+    const start = Math.max(startSec, end - maxSpanSec);
+    const batch = await getCoinbaseCandles(productId, granularity, {
+      start: new Date(start * 1000).toISOString(),
+      end: new Date(end * 1000).toISOString(),
+    });
+    for (const candle of batch) {
+      const timestamp = candle[0];
+      if (timestamp >= start && timestamp < end && timestamp % granularity === 0) {
+        byTimestamp.set(timestamp, candle);
+      }
+    }
+  }
+  if (byTimestamp.size !== expected) {
+    throw new Error(`Incomplete Coinbase history: received ${byTimestamp.size} of ${expected} expected candles.`);
+  }
+  return toMarketCandles(Array.from(byTimestamp.values()));
+}
+
+function toMarketCandles(candles: CoinbaseCandle[]): MarketCandle[] {
+  return candles
+    .map((candle) => ({
+      timestamp: candle[0],
+      low: candle[1],
+      high: candle[2],
+      open: candle[3],
+      close: candle[4],
+      volume: candle[5],
+    }))
+    .sort((a, b) => a.timestamp - b.timestamp);
 }
 
 function getCoinbaseProductId(instrument: Instrument) {
@@ -161,9 +245,17 @@ async function getCoinbaseJson<T>(path: string): Promise<T> {
   return (await response.json()) as T;
 }
 
-async function getCoinbaseCandles(productId: string, granularity: number): Promise<CoinbaseCandle[]> {
+async function getCoinbaseCandles(
+  productId: string,
+  granularity: number,
+  window?: { start: string; end: string }
+): Promise<CoinbaseCandle[]> {
+  const params = new URLSearchParams({ granularity: String(granularity) });
+  if (window?.start) params.set("start", window.start);
+  if (window?.end) params.set("end", window.end);
+
   const candles = await getCoinbaseJson<unknown>(
-    `/products/${productId}/candles?granularity=${granularity}`
+    `/products/${encodeURIComponent(productId)}/candles?${params.toString()}`
   );
 
   if (!Array.isArray(candles)) {
@@ -182,13 +274,17 @@ async function getCoinbaseCandles(productId: string, granularity: number): Promi
 }
 
 function toNumber(value: unknown): number {
+  if (value === null || value === undefined || (typeof value === "string" && value.trim() === "")) {
+    return 0;
+  }
   const numberValue = Number(value);
-
   return Number.isFinite(numberValue) ? numberValue : 0;
 }
 
 function toNullableNumber(value: unknown): number | null {
+  if (value === null || value === undefined || (typeof value === "string" && value.trim() === "")) {
+    return null;
+  }
   const numberValue = Number(value);
-
   return Number.isFinite(numberValue) ? numberValue : null;
 }

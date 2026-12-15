@@ -1,7 +1,6 @@
 import { runTriggerAutomation } from "./automation";
 
 let automationTimer: NodeJS.Timeout | null = null;
-let running = false;
 
 export function startAutomationScheduler() {
   if (process.env.AUTOMATION_ENABLED !== "true" || automationTimer) {
@@ -18,10 +17,6 @@ export function startAutomationScheduler() {
 }
 
 async function runScheduledAutomation() {
-  if (running) return;
-
-  running = true;
-
   try {
     const result = await runTriggerAutomation();
 
@@ -33,8 +28,6 @@ async function runScheduledAutomation() {
     }
   } catch (error) {
     console.warn("Trigger automation run failed:", error);
-  } finally {
-    running = false;
   }
 }
 

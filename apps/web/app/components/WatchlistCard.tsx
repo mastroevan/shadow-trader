@@ -15,6 +15,7 @@ export function WatchlistCard({
   entries,
   loading,
   updatingStatusId,
+  executingBrokerId,
   evaluatingGateId,
   quantityDrafts,
   onRefresh,
@@ -29,6 +30,7 @@ export function WatchlistCard({
   entries: SavedWatchlistEntry[];
   loading: boolean;
   updatingStatusId: string | null;
+  executingBrokerId?: string | null;
   evaluatingGateId?: string | null;
   quantityDrafts: Record<string, string>;
   onRefresh: () => void;
@@ -74,34 +76,34 @@ export function WatchlistCard({
 
       <div className="mt-6 space-y-4">
         {pendingEntries.length > 0 && (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-950 shadow-sm">
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-950 shadow-sm dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-100">
             <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
               <div>
-                <p className="text-sm font-bold uppercase">Triggered Review</p>
+                <p className="text-sm font-bold uppercase text-amber-800 dark:text-amber-300">Triggered Review</p>
                 <h4 className="mt-1 text-xl font-bold">Gatekeeper approval and quantity</h4>
               </div>
-              <span className="rounded-full bg-white px-3 py-1 text-xs font-bold shadow-sm">
+              <span className="rounded-full bg-white px-3 py-1 text-xs font-bold text-amber-900 shadow-sm dark:bg-zinc-900 dark:text-amber-200">
                 {pendingEntries.length} pending
               </span>
             </div>
 
             <div className="mt-4 space-y-3">
               {pendingEntries.map((entry) => (
-                <div key={entry.id} className="rounded-lg border border-amber-200 bg-white p-4 shadow-sm">
+                <div key={entry.id} className="rounded-lg border border-amber-200 bg-white p-4 text-zinc-950 shadow-sm dark:border-amber-800/60 dark:bg-zinc-950 dark:text-zinc-50">
                   <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="rounded-full bg-zinc-950 px-3 py-1 text-sm font-bold text-white">
+                        <span className="rounded-full bg-zinc-950 px-3 py-1 text-sm font-bold text-white dark:bg-zinc-100 dark:text-zinc-950">
                           {entry.symbol}
                         </span>
-                        <span className="rounded-full bg-amber-100 px-2 py-1 text-[11px] font-bold text-amber-800">
+                        <span className="rounded-full bg-amber-100 px-2 py-1 text-[11px] font-bold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
                           Triggered Review
                         </span>
                         <span
                           className={`rounded-full px-2 py-1 text-[11px] font-bold ${
                             entry.gateStatus === 'APPROVED'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-red-100 text-red-800'
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300'
                           }`}
                         >
                           {entry.gateStatus === 'APPROVED' ? 'Approved' : 'Rejected'}
@@ -127,7 +129,7 @@ export function WatchlistCard({
                         <span>Risk/share: {formatCurrency(entry.riskPerShare ?? undefined)}</span>
                       </div>
                       {entry.gateReasons && entry.gateReasons.length > 0 && (
-                        <ul className="mt-3 grid gap-1 text-sm font-semibold text-red-800">
+                        <ul className="mt-3 grid gap-1 text-sm font-semibold text-red-800 dark:text-red-300">
                           {entry.gateReasons.map((reason) => (
                             <li key={reason}>{reason}</li>
                           ))}
@@ -136,13 +138,13 @@ export function WatchlistCard({
                     </div>
 
                     <div className="grid min-w-full gap-2 sm:min-w-[360px] sm:grid-cols-[1fr_auto_auto]">
-                      <label className="grid gap-1 text-xs font-bold uppercase text-amber-900">
+                      <label className="grid gap-1 text-xs font-bold uppercase text-amber-900 dark:text-amber-300">
                         Qty
                         <input
                           value={quantityDrafts[entry.id] ?? String(entry.positionSize ?? 20)}
                           onChange={(event) => onQuantityChange(entry.id, event.target.value)}
                           inputMode="decimal"
-                          className="min-h-10 rounded-lg border border-amber-300 bg-white px-3 text-sm font-bold text-zinc-950 outline-none transition focus:border-emerald-600 focus:ring-4 focus:ring-emerald-100"
+                          className="min-h-10 rounded-lg border border-amber-300 bg-white px-3 text-sm font-bold text-zinc-950 outline-none transition focus:border-emerald-600 focus:ring-4 focus:ring-emerald-100 dark:border-amber-700 dark:bg-zinc-900 dark:text-zinc-50 dark:focus:border-emerald-500 dark:focus:ring-emerald-500/20"
                         />
                       </label>
                       <button
@@ -157,7 +159,7 @@ export function WatchlistCard({
                         type="button"
                         disabled={updatingStatusId === entry.id}
                         onClick={() => onSkipConfirmation(entry)}
-                        className="inline-flex min-h-10 items-center justify-center rounded-lg border border-amber-300 bg-white px-3 text-xs font-bold text-amber-900 transition hover:border-amber-500 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex min-h-10 items-center justify-center rounded-lg border border-amber-300 bg-white px-3 text-xs font-bold text-amber-900 transition hover:border-amber-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200 dark:hover:border-amber-500"
                       >
                         Cancel/Skip
                       </button>
@@ -284,7 +286,7 @@ export function WatchlistCard({
                   </div>
 
                   {entry.triggerWarning && (
-                    <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-900">
+                    <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
                       {entry.triggerWarning}
                     </p>
                   )}
@@ -315,11 +317,11 @@ export function WatchlistCard({
                 {onExecuteBroker && (
                   <button
                     type="button"
-                    disabled={updatingStatusId === entry.id}
+                    disabled={executingBrokerId === entry.id || updatingStatusId === entry.id}
                     onClick={() => onExecuteBroker(entry)}
                     className="inline-flex min-h-9 items-center justify-center rounded-lg border border-blue-300 bg-blue-50 px-3 text-xs font-bold text-blue-800 transition hover:bg-blue-100 hover:border-blue-400 disabled:cursor-not-allowed disabled:opacity-50 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950/70"
                   >
-                    Execute via Broker
+                    {executingBrokerId === entry.id ? 'Executing...' : 'Execute via Broker'}
                   </button>
                 )}
 
@@ -327,7 +329,7 @@ export function WatchlistCard({
                   <button
                     key={status}
                     type="button"
-                    disabled={updatingStatusId === entry.id}
+                    disabled={updatingStatusId === entry.id || executingBrokerId === entry.id}
                     onClick={() => onUpdateStatus(entry.id, status)}
                     className="inline-flex min-h-9 items-center justify-center rounded-lg border border-zinc-300 bg-white px-3 text-xs font-bold text-zinc-700 transition hover:border-emerald-500 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-emerald-500 dark:hover:text-emerald-300"
                   >

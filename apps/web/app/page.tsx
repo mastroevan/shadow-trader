@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { signOut } from 'next-auth/react';
 import {
   Activity,
@@ -48,31 +48,11 @@ import { TrustLedgerCard } from './components/TrustLedgerCard';
 import { BacktestModal } from './components/BacktestModal';
 import { ModelCompareModal } from './components/ModelCompareModal';
 import { BrokerModal } from './components/BrokerModal';
+import { BrokerExecuteConfirmModal } from './components/BrokerExecuteConfirmModal';
 import { useTheme } from './hooks/useTheme';
 import { useMarketSnapshot } from './hooks/useMarketSnapshot';
 import { useWatchlist } from './hooks/useWatchlist';
-
-function apiHeaders() {
-  return {
-    'Content-Type': 'application/json',
-  };
-}
-
-function redirectToLogin() {
-  const callbackUrl = encodeURIComponent(`${window.location.pathname}${window.location.search}`);
-  window.location.href = `/login?callbackUrl=${callbackUrl}`;
-}
-
-async function apiFetch(input: string, init?: RequestInit) {
-  const response = await fetch(input, init);
-
-  if (response.status === 401) {
-    redirectToLogin();
-    throw new Error('Sign in required.');
-  }
-
-  return response;
-}
+import { apiFetch, apiHeaders, parseJsonSafe, UnauthorizedError } from './utils/api';
 
 export default function Home() {
   const { darkMode, setDarkMode } = useTheme();
@@ -87,11 +67,15 @@ export default function Home() {
   const [savingWatchlist, setSavingWatchlist] = useState(false);
   const [savedEntry, setSavedEntry] = useState<SavedWatchlistEntry | null>(null);
   const [selectedWatchlistEntry, setSelectedWatchlistEntry] = useState<SavedWatchlistEntry | null>(null);
+  const [pendingBrokerEntry, setPendingBrokerEntry] = useState<SavedWatchlistEntry | null>(null);
   const [resettingDemoData, setResettingDemoData] = useState(false);
   const [resetMessage, setResetMessage] = useState('');
   const [loggingOut, setLoggingOut] = useState(false);
   const [watchlistDecisionMessage, setWatchlistDecisionMessage] = useState('');
   const [error, setError] = useState('');
+
+  const analyzeAbortRef = useRef<AbortController | null>(null);
+  const analyzeRequestIdRef = useRef(0);
 
   const {
     watchlistEntries,
@@ -99,6 +83,7 @@ export default function Home() {
     ledgerEntries,
     loadingWatchlist,
     updatingWatchlistStatusId,
+    executingBrokerId,
     evaluatingGateId,
     clearingLedger,
     deletingLedgerId,
@@ -133,6 +118,9 @@ export default function Home() {
   useEffect(() => {
     void loadWorkflow();
     void fetchBrokerStatus();
+    return () => {
+      analyzeAbortRef.current?.abort();
+    };
   }, [loadWorkflow, fetchBrokerStatus]);
 
   useEffect(() => {
@@ -179,15 +167,16 @@ export default function Home() {
         headers: apiHeaders(),
       });
 
-      const data = (await response.json()) as {
-        ok?: boolean;
-        message?: string;
-        error?: string;
-        deleted?: {
-          tradeLifecycleEntries?: number;
-          thesisRecords?: number;
-        };
-      };
+      const data =
+        (await parseJsonSafe<{
+          ok?: boolean;
+          message?: string;
+          error?: string;
+          deleted?: {
+            tradeLifecycleEntries?: number;
+            thesisRecords?: number;
+          };
+        }>(response)) ?? {};
 
       if (!response.ok || !data.ok) {
         throw new Error(data.message ?? data.error ?? 'Could not reset development data.');
@@ -199,6 +188,7 @@ export default function Home() {
       setSavedEntry(null);
       setSelectedWatchlistEntry(null);
       setPendingConfirmationEntry(null);
+      setPendingBrokerEntry(null);
       setResult(null);
       setAnalysisModalOpen(false);
       setMarkPriceDrafts({});
@@ -208,6 +198,7 @@ export default function Home() {
       setResetMessage(`Development data reset. Deleted ${deletedTotal} row${deletedTotal === 1 ? '' : 's'}.`);
       void loadWorkflow();
     } catch (err) {
+      if (err instanceof UnauthorizedError) return;
       const message = err instanceof Error ? err.message : 'Could not reset development data.';
       setError(message === 'Failed to fetch' ? 'Could not reach the reset API. Make sure the backend is running on port 3001.' : message);
     } finally {
@@ -228,6 +219,12 @@ export default function Home() {
       return;
     }
 
+    analyzeAbortRef.current?.abort();
+    const controller = new AbortController();
+    analyzeAbortRef.current = controller;
+    const requestId = ++analyzeRequestIdRef.current;
+
+    setSavingWatchlist(false);
     setSymbol(cleanSymbol);
     setLoading(true);
     setSavedEntry(null);
@@ -240,10 +237,15 @@ export default function Home() {
       const response = await apiFetch(`${API_BASE_URL}/setups/analyze`, {
         method: 'POST',
         headers: apiHeaders(),
+        signal: controller.signal,
         body: JSON.stringify({ symbol: cleanSymbol, assetClass: nextAssetClass }),
       });
 
-      const data = (await response.json()) as AnalyzeResponse;
+      if (requestId !== analyzeRequestIdRef.current) return;
+
+      const data = (await parseJsonSafe<AnalyzeResponse>(response)) ?? {};
+
+      if (requestId !== analyzeRequestIdRef.current) return;
 
       if (!response.ok) {
         throw new Error(data.message ?? data.error ?? `Request failed with status ${response.status}`);
@@ -261,14 +263,20 @@ export default function Home() {
         setWatchlistDecisionMessage('Confidence is below 60%. Not added to Watch List.');
       }
     } catch (err) {
+      if (err instanceof UnauthorizedError) return;
+      if (err instanceof Error && err.name === 'AbortError') return;
+      if (requestId !== analyzeRequestIdRef.current) return;
       const message = err instanceof Error ? err.message : 'Failed to analyze ticker.';
       setError(message === 'Failed to fetch' ? 'Could not reach the analysis API. Make sure the backend is running on port 3001.' : message);
     } finally {
-      setLoading(false);
+      if (requestId === analyzeRequestIdRef.current) {
+        setLoading(false);
+      }
     }
   }
 
   async function saveWatchlistForAnalysis(analysis: AnalyzeResponse, mode: 'auto' | 'manual') {
+    const requestId = analyzeRequestIdRef.current;
     const analysisSymbol = analysis.meta?.symbol ?? (analysis.quote ? symbol : undefined) ?? symbol;
     const analysisThesis = analysis.thesis;
 
@@ -277,12 +285,12 @@ export default function Home() {
       return;
     }
 
-    const allSignals = [
-      ...(analysis.signalDetails ?? []),
-      ...(analysis.thesisRecord?.evidence?.signalDetails ?? []),
-    ];
-    const riskFields = analysis.riskFields ?? deriveTradeRiskFields(analysisThesis, allSignals);
-    const plan = getTradePlan(analysisThesis, allSignals);
+    const dedupedSignals =
+      analysis.signalDetails && analysis.signalDetails.length > 0
+        ? analysis.signalDetails
+        : (analysis.thesisRecord?.evidence?.signalDetails ?? []);
+    const riskFields = analysis.riskFields ?? deriveTradeRiskFields(analysisThesis, dedupedSignals);
+    const plan = getTradePlan(analysisThesis, dedupedSignals);
     const analysisNews = analysis.news?.filter((item) => item.headline).slice(0, 5) ?? [];
 
     setSavingWatchlist(true);
@@ -317,15 +325,17 @@ export default function Home() {
         }),
       });
 
-      const data = (await response.json()) as { entry?: SavedWatchlistEntry; message?: string; error?: string };
+      const data =
+        (await parseJsonSafe<{ entry?: SavedWatchlistEntry; message?: string; error?: string }>(response)) ?? {};
 
       if (!response.ok || !data.entry) {
         throw new Error(data.message ?? data.error ?? 'Could not save this watchlist entry.');
       }
 
       const entry = data.entry;
-      setSavedEntry(entry);
       setWatchlistEntries((entries) => [entry, ...entries.filter((currentEntry) => currentEntry.symbol !== entry.symbol)]);
+      if (requestId !== analyzeRequestIdRef.current) return;
+      setSavedEntry(entry);
       setWatchlistDecisionMessage(
         mode === 'auto'
           ? 'Added to Watch List automatically because confidence is 75% or higher.'
@@ -335,10 +345,12 @@ export default function Home() {
         setAnalysisModalOpen(false);
       }
     } catch (err) {
+      if (err instanceof UnauthorizedError) return;
+      if (requestId !== analyzeRequestIdRef.current) return;
       const message = err instanceof Error ? err.message : 'Could not save this watchlist entry.';
       setError(message === 'Failed to fetch' ? 'Could not reach the watchlist API. Make sure the backend is running on port 3001.' : message);
     } finally {
-      setSavingWatchlist(false);
+      if (requestId === analyzeRequestIdRef.current) setSavingWatchlist(false);
     }
   }
 
@@ -362,7 +374,10 @@ export default function Home() {
   const confidencePct = confidence === null ? null : Math.round(confidence * 100);
 
   const allSignals = useMemo(
-    () => [...(result?.signalDetails ?? []), ...(result?.thesisRecord?.evidence?.signalDetails ?? [])],
+    () =>
+      result?.signalDetails && result.signalDetails.length > 0
+        ? result.signalDetails
+        : (result?.thesisRecord?.evidence?.signalDetails ?? []),
     [result]
   );
   const featuredSignals = useMemo(() => getFeaturedSignals(allSignals), [allSignals]);
@@ -528,7 +543,7 @@ export default function Home() {
           )}
 
           {error && (
-            <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs font-semibold text-red-800">
+            <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs font-semibold text-red-800 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-200">
               {error}
             </div>
           )}
@@ -559,6 +574,7 @@ export default function Home() {
               lastLiveRefresh={lastLiveRefresh}
               candleSource={result?.meta?.candleSource}
               fetchedAt={result?.meta?.refreshedAt ?? result?.meta?.analyzedAt}
+              darkMode={darkMode}
               onRefresh={() => void refreshMarketSnapshot()}
             />
 
@@ -622,6 +638,7 @@ export default function Home() {
             entries={watchlistEntries}
             loading={loadingWatchlist}
             updatingStatusId={updatingWatchlistStatusId}
+            executingBrokerId={executingBrokerId}
             evaluatingGateId={evaluatingGateId}
             quantityDrafts={quantityDrafts}
             onRefresh={() => void loadWorkflow()}
@@ -633,7 +650,7 @@ export default function Home() {
               setQuantityDrafts((drafts) => ({ ...drafts, [entryId]: value }))
             }
             onViewThesis={setSelectedWatchlistEntry}
-            onExecuteBroker={(entry) => void handleExecuteBrokerTrade(entry.id)}
+            onExecuteBroker={(entry) => setPendingBrokerEntry(entry)}
           />
 
           <div className="grid gap-4">
@@ -689,16 +706,25 @@ export default function Home() {
 
       <BacktestModal
         symbol={symbolLabel}
+        assetClass={assetClass}
         isOpen={backtestModalOpen}
         onClose={() => setBacktestModalOpen(false)}
       />
 
       <ModelCompareModal
         symbol={symbolLabel}
+        assetClass={assetClass}
         isOpen={modelCompareModalOpen}
         onClose={() => setModelCompareModalOpen(false)}
-        onApplyThesis={(newThesis) => {
-          setResult((prev) => (prev ? { ...prev, thesis: newThesis } : null));
+        onApplyThesis={(analysis) => {
+          analyzeAbortRef.current?.abort();
+          analyzeRequestIdRef.current++;
+          setLoading(false);
+          setSavingWatchlist(false);
+          setSavedEntry(null);
+          setWatchlistDecisionMessage('');
+          setError('');
+          setResult(analysis);
         }}
       />
 
@@ -706,7 +732,20 @@ export default function Home() {
         isOpen={brokerModalOpen}
         onClose={() => setBrokerModalOpen(false)}
         brokerStatus={brokerStatus}
-        onRefresh={() => void fetchBrokerStatus()}
+        onRefresh={() => fetchBrokerStatus()}
+      />
+
+      <BrokerExecuteConfirmModal
+        entry={pendingBrokerEntry}
+        submitting={Boolean(pendingBrokerEntry && executingBrokerId === pendingBrokerEntry.id)}
+        onConfirm={async (options) => {
+          if (!pendingBrokerEntry) return;
+          const ok = await handleExecuteBrokerTrade(pendingBrokerEntry.id, options);
+          if (ok) {
+            setPendingBrokerEntry(null);
+          }
+        }}
+        onClose={() => setPendingBrokerEntry(null)}
       />
 
       <PendingConfirmationModal

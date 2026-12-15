@@ -3,7 +3,7 @@ import { TrendingUp } from 'lucide-react';
 import { CARD_CLASS, INNER_CARD_CLASS } from '../constants';
 import { TradeEntry } from '../types';
 import { formatCurrency, formatDate, formatNumber, formatPercent } from '../utils/formatters';
-import { watchlistStatusClass } from '../utils/tradeLogic';
+import { directionClass, watchlistStatusClass } from '../utils/tradeLogic';
 import { DisclosureBlock } from './ui/Blocks';
 import { EmptyState } from './ui/EmptyState';
 import { MiniStat } from './ui/MiniStat';
@@ -53,11 +53,26 @@ export function TradeListCard({
                   <span className="rounded-full bg-zinc-950 px-3 py-1 text-sm font-bold text-white dark:bg-zinc-100 dark:text-zinc-950">
                     {entry.symbol}
                   </span>
-                  <span className={`rounded-full px-2 py-1 text-[11px] font-bold ${watchlistStatusClass(entry.status)}`}>
-                    Triggered
+                  <span className={`rounded-full px-2 py-1 text-[11px] font-bold ${directionClass(entry.direction)}`}>
+                    {entry.direction || 'LONG'}
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-1 text-[11px] font-bold ${
+                      entry.brokerClosing || entry.status === 'Closing'
+                        ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300'
+                        : watchlistStatusClass(entry.status)
+                    }`}
+                  >
+                    {entry.brokerClosing || entry.status === 'Closing' ? 'Closing' : 'Triggered'}
                   </span>
                   {entry.brokerProvider && (
-                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
+                        entry.executionMode === 'LIVE'
+                          ? 'bg-red-100 text-red-800 dark:bg-red-950/70 dark:text-red-300'
+                          : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                      }`}
+                    >
                       {entry.brokerProvider} ({entry.executionMode || 'PAPER'})
                     </span>
                   )}
@@ -110,8 +125,14 @@ export function TradeListCard({
                 <MiniStat label="Qty" value={entry.quantity === null ? 'N/A' : String(entry.quantity)} />
               </div>
 
+              {entry.brokerReconciliationRequired && (
+                <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm font-bold text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
+                  Broker reconciliation required: {entry.brokerReconciliationReason || 'Manual review needed before closing.'}
+                </div>
+              )}
+
               {entry.stopLossHit && (
-                <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm font-bold text-red-900">
+                <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm font-bold text-red-900 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-200">
                   Stop loss hit. Review this trade for closing.
                 </div>
               )}

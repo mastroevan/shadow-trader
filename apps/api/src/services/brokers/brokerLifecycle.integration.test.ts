@@ -10,7 +10,7 @@ import { getDb } from "../db";
 import { closeBrokerTrade, executeBrokerTrade, getBrokerConnector, syncBrokerTrade } from "./brokerManager";
 import type { AlpacaBrokerConnector } from "./alpaca";
 import type { CoinbaseBrokerConnector } from "./coinbase";
-import { BrokerRejectionError, type BrokerOrderResponse } from "./types";
+import { BrokerRejectionError, type BrokerOrderRequest, type BrokerOrderResponse } from "./types";
 import {
   closeTradeEntry,
   deleteWatchlistEntry,
@@ -65,15 +65,20 @@ test("invalid quantities cannot silently open a full-sized trade through either 
   await once(server, "listening");
   const address = server.address();
   assert.ok(address && typeof address === "object");
+  let confirmation = {};
   const post = (route: string, quantity: unknown) =>
     fetch(`http://127.0.0.1:${address.port}/watchlist/${id}/${route}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ quantity }),
+      body: JSON.stringify({ quantity, ...confirmation }),
     });
   const rows = (await getDb()).tradeLifecycleEntry;
   try {
     await seedWatchlist(id);
+    const preview = await fetch(`http://127.0.0.1:${address.port}/watchlist/${id}/broker-preview`);
+    assert.equal(preview.status, 200);
+    const { confirmationId, executionMode } = await preview.json() as { confirmationId: string; executionMode: string };
+    confirmation = { confirmationId, executionMode };
     for (const route of ["paper-trade", "broker-execute"]) {
       for (const quantity of ["abc", "", " ", null, false, [], {}, "Infinity", "1e999", "0x10"]) {
         const response = await post(route, quantity);
@@ -5171,4 +5176,92 @@ test("active close retains revised entry fills and protective orders discovered 
   } finally {
     await rows.deleteMany({ where: { id } });
   }
+});
+
+test("broker HTTP execution requires a current preview and cannot reverse a reviewed buy", { skip: !process.env.TEST_DATABASE_URL }, async (t) => {
+  process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+  const rows = (await getDb()).tradeLifecycleEntry;
+  const id = randomUUID();
+  const broker = getBrokerConnector("COINBASE");
+  t.mock.method(broker, "isSimulated", () => true);
+  t.mock.method(broker, "getExecutionMode", () => "PAPER");
+  const submit = t.mock.method(broker, "submitOrder", async (request: BrokerOrderRequest) => ({
+    ...order(randomUUID(), "SUBMITTED", 0, null),
+    symbol: request.symbol, side: request.side, qty: request.qty, broker: "COINBASE",
+  }));
+  const app = express();
+  app.use(express.json(), brokersRouter);
+  const server = app.listen(0, "127.0.0.1");
+  t.after(async () => {
+    server.close();
+    await rows.deleteMany({ where: { id } });
+  });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}/watchlist/${id}/broker-`;
+  const preview = async () => {
+    const response = await fetch(base + "preview");
+    assert.equal(response.status, 200);
+    return await response.json() as { confirmationId: string; broker: string; side: string; isSimulated: boolean };
+  };
+  const execute = (confirmationId?: string, mode = "PAPER") => fetch(base + "execute", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ confirmationId, executionMode: mode, quantity: 1 }),
+  });
+
+  await seedWatchlist(id, "LTC");
+  const buy = await preview();
+  assert.equal(buy.broker, "COINBASE");
+  assert.equal(buy.isSimulated, true);
+  assert.equal(buy.side, "BUY");
+  assert.equal((await execute()).status, 409);
+  assert.equal((await execute(buy.confirmationId, "LIVE")).status, 409);
+
+  const row = await rows.findUniqueOrThrow({ where: { id } });
+  const revised = { ...JSON.parse(row.payloadJson), direction: "SHORT", stopLoss: 105, takeProfit: 70 };
+  await rows.update({ where: { id }, data: {
+    payloadJson: JSON.stringify(revised), updatedAt: new Date(row.updatedAt.getTime() + 1),
+  } });
+  assert.equal((await execute(buy.confirmationId)).status, 409);
+  assert.equal(submit.mock.callCount(), 0);
+  const sell = await preview();
+  assert.equal(sell.side, "SELL");
+  assert.notEqual(sell.confirmationId, buy.confirmationId);
+  const response = await execute(sell.confirmationId);
+  assert.equal(response.status, 201, await response.text());
+  assert.equal(submit.mock.callCount(), 1);
+  assert.equal(submit.mock.calls[0].arguments[0].side, "SELL");
+  assert.equal(submit.mock.calls[0].arguments[0].qty, 1);
+});
+
+test("automation discards a quote when the entry was rescanned during the request", { skip: !process.env.TEST_DATABASE_URL }, async (t) => {
+  process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+  const rows = (await getDb()).tradeLifecycleEntry;
+  const id = randomUUID();
+  const symbol = 'R' + randomUUID().slice(0, 6).toUpperCase();
+  await seedWatchlist(id, symbol);
+  const previous = process.env.FINNHUB_API_KEY;
+  process.env.FINNHUB_API_KEY = 'mock-for-automation';
+  t.after(async () => {
+    if (previous === undefined) delete process.env.FINNHUB_API_KEY;
+    else process.env.FINNHUB_API_KEY = previous;
+    await rows.deleteMany({ where: { id } });
+  });
+  let rescanned = false;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (!String(url).includes('symbol=' + symbol)) return new Response('', { status: 404 });
+    const row = await rows.findUniqueOrThrow({ where: { id } });
+    const revised = { ...JSON.parse(row.payloadJson), entryPrice: 115, entryTrigger: 'Above $115' };
+    await rows.update({ where: { id }, data: {
+      updatedAt: new Date(row.updatedAt.getTime() + 1), payloadJson: JSON.stringify(revised),
+    } });
+    rescanned = true;
+    return Response.json({ c: 103, pc: 100, t: Math.floor(Date.now() / 1000) });
+  });
+  const result = await runTriggerAutomation();
+  assert.ok(rescanned);
+  assert.ok(result.errors.some(e => e.symbol === symbol && /stale trigger/.test(e.message)));
+  assert.equal(result.actions.some(action => action.symbol === symbol), false);
+  assert.equal((await rows.findUniqueOrThrow({ where: { id } })).status, 'Watching');
 });

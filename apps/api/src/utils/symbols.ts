@@ -47,6 +47,26 @@ const CRYPTO_ALIASES: Record<string, string> = {
 
 const KNOWN_CRYPTO_ASSETS = new Set(Object.values(CRYPTO_ALIASES));
 const KNOWN_QUOTE_ASSETS = ["USD", "USDT", "USDC", "EUR", "BTC", "ETH"];
+const KNOWN_QUOTE_SET = new Set(KNOWN_QUOTE_ASSETS);
+const VALID_SYMBOL_RE = /^[A-Z0-9]+(?:[./-][A-Z0-9]+)*$/;
+
+export function isValidTickerFormat(input: string): boolean {
+  const cleaned = input.trim().toUpperCase();
+  if (!cleaned || cleaned.length > 24) return false;
+  return VALID_SYMBOL_RE.test(cleaned);
+}
+
+export function isCryptoInstrument(
+  input: string | Pick<Instrument, "symbol" | "assetClass">,
+  explicitAssetClass?: unknown
+): boolean {
+  if (typeof input !== "string") {
+    if (input.assetClass === "crypto") return true;
+    if (input.assetClass === "stock") return false;
+    return resolveInstrument({ symbol: input.symbol, assetClass: explicitAssetClass }).assetClass === "crypto";
+  }
+  return resolveInstrument({ symbol: input, assetClass: explicitAssetClass }).assetClass === "crypto";
+}
 
 export function normalizeSymbol(input: string): string {
   const cleaned = input.trim();
@@ -88,6 +108,7 @@ export function resolveInstrument(input: {
     };
   }
 
+  if (!isValidTickerFormat(cleaned)) throw new Error("Invalid ticker format.");
   const cryptoPair = parseCryptoPair(cleaned);
 
   if (requestedAssetClass === "crypto" || (!requestedAssetClass && cryptoPair)) {
@@ -160,12 +181,23 @@ function parseCryptoPair(input: string): { baseAsset: string; quoteAsset: string
     };
   }
 
-  const separated = normalized.match(/^([A-Z0-9]+)[/-]([A-Z0-9]+)$/);
+  const separated = normalized.match(/^([A-Z0-9]+)([/-])([A-Z0-9]+)$/);
   if (separated) {
-    return {
-      baseAsset: normalizeCryptoAsset(separated[1]),
-      quoteAsset: normalizeCryptoAsset(separated[2]),
-    };
+    const rawBase = normalizeCryptoAsset(separated[1]);
+    const separator = separated[2];
+    const rawQuote = normalizeCryptoAsset(separated[3]);
+    // Slash-delimited pairs with a valid quote or known crypto base are crypto pairs (e.g. BTC/USD, PEPE/USDT).
+    // Hyphen-delimited tickers (e.g. BRK-B, BF-B) must only resolve as crypto when the quote is a known
+    // crypto/fiat quote asset (USD/USDT/USDC/EUR/BTC/ETH) or the base is a known crypto asset.
+    const isCryptoQuote = KNOWN_QUOTE_SET.has(rawQuote);
+    const isKnownBase = KNOWN_CRYPTO_ASSETS.has(rawBase);
+    if (separator === "/" ? (isCryptoQuote || isKnownBase) : (isCryptoQuote || isKnownBase)) {
+      return {
+        baseAsset: rawBase,
+        quoteAsset: rawQuote,
+      };
+    }
+    return null;
   }
 
   for (const quoteAsset of KNOWN_QUOTE_ASSETS) {

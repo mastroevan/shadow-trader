@@ -60,9 +60,9 @@ export function SetupTicket({
         <span
           className={`rounded-full px-3 py-1 text-xs font-bold ${
             bias === 'LONG'
-              ? 'bg-emerald-50 text-emerald-700'
+              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
               : bias === 'SHORT'
-                ? 'bg-red-50 text-red-700'
+                ? 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300'
                 : 'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300'
           }`}
         >
@@ -96,7 +96,7 @@ export function SetupTicket({
       </div>
 
       {setup?.warnings && setup.warnings.length > 0 && (
-        <div className="mt-5 rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-950">
+        <div className="mt-5 rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-100">
           <p className="text-xs font-bold uppercase">Warnings</p>
           <ul className="mt-2 space-y-2">
             {setup.warnings.slice(0, 3).map((warning, index) => (

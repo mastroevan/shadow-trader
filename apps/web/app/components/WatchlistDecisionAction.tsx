@@ -45,7 +45,7 @@ export function WatchlistDecisionAction({
 
   if (decision === 'manual') {
     return (
-      <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-950">
+      <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-100">
         <p className="mb-3 text-sm font-semibold leading-6">
           {message || 'This setup has moderate confidence. Review before adding to your Watch List.'}
         </p>
@@ -64,7 +64,7 @@ export function WatchlistDecisionAction({
 
   if (decision === 'rejected') {
     return (
-      <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-900">
+      <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-900 dark:border-red-900/70 dark:bg-red-950/30 dark:text-red-200">
         <div className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-red-700 px-4 text-sm font-bold text-white">
           Rejected
         </div>

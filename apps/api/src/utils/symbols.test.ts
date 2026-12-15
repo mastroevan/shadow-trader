@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveInstrument } from "./symbols";
+import { isCryptoInstrument, isValidTickerFormat, resolveInstrument } from "./symbols";
 
 test("resolveInstrument keeps equity symbols as stock instruments by default", () => {
   assert.deepEqual(resolveInstrument({ symbol: "nvidia" }), {
@@ -10,6 +10,20 @@ test("resolveInstrument keeps equity symbols as stock instruments by default", (
     exchange: undefined,
     timeframe: "5m",
   });
+});
+
+test("resolveInstrument keeps hyphenated equities like BRK-B and BF-B as stocks", () => {
+  const brk = resolveInstrument({ symbol: "BRK-B" });
+  assert.equal(brk.assetClass, "stock");
+  assert.equal(brk.symbol, "BRK-B");
+  assert.equal(isCryptoInstrument("BRK-B"), false);
+  assert.equal(isCryptoInstrument("BF-B"), false);
+  assert.equal(isCryptoInstrument("BTC-USD"), true);
+  assert.equal(isValidTickerFormat("BRK-B"), true);
+  assert.equal(isValidTickerFormat("NVDA../bad"), false);
+  for (const symbol of ["BAD!", "A..B", "A//B", "BRK-", "N VDA"]) {
+    assert.throws(() => resolveInstrument({ symbol }), /Invalid ticker/);
+  }
 });
 
 test("resolveInstrument detects common crypto assets", () => {

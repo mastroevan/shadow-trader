@@ -4,6 +4,7 @@ import {
   closeBrokerTrade,
   executeBrokerTrade,
   getBrokerStatus,
+  previewBrokerTrade,
   syncBrokerTrade,
 } from "../services/brokers/brokerManager";
 import { BrokerRejectionError } from "../services/brokers/types";
@@ -25,20 +26,34 @@ router.get("/brokers/status", asyncHandler(async (_req, res) => {
   }
 }));
 
+router.get("/watchlist/:id/broker-preview", asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const preview = await previewBrokerTrade(req.params.id);
+    if (!preview) return res.status(404).json({ message: "Setup no longer available." });
+    if ("rejected" in preview) return res.status(422).json({ message: preview.reasons.join(", ") });
+    return res.json(preview);
+  } catch (error) {
+    if (error instanceof WatchlistConflictError) return res.status(409).json({ message: error.message });
+    throw error;
+  }
+}));
+
 router.post("/watchlist/:id/broker-execute", asyncHandler(async (req, res) => {
   try {
-    const quantity = parseTradeQuantity(req.body.quantity);
+    const body = req.body ?? {};
+    const quantity = parseTradeQuantity(body.quantity);
     if (quantity === null) {
       return res.status(400).json({ error: "INVALID_QUANTITY", message: "Quantity must be a finite number." });
     }
+    if (["broker", "entryPrice", "stopLoss", "takeProfit", "side"].some(key => Object.prototype.hasOwnProperty.call(body, key))) {
+      return res.status(400).json({ message: "Order terms are set by the broker preview. Review the setup again." });
+    }
     const result = await executeBrokerTrade(req.params.id, {
-      broker: req.body.broker,
-      executionMode: req.body.executionMode,
+      confirmationId: typeof body.confirmationId === "string" ? body.confirmationId : "",
+      executionMode: body.executionMode,
       quantity,
-      entryPrice: parseNullableNumber(req.body.entryPrice) ?? undefined,
-      stopLoss: parseNullableNumber(req.body.stopLoss) ?? undefined,
-      takeProfit: parseNullableNumber(req.body.takeProfit) ?? undefined,
-      notes: typeof req.body.notes === "string" ? req.body.notes : undefined,
+      notes: typeof body.notes === "string" ? body.notes : undefined,
     });
 
     if (!result) {

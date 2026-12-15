@@ -20,6 +20,9 @@ import {
   type RiskGateCheckItem,
   type TradeGateEvaluation,
 } from "./tradeGatekeeper";
+import { parseFirstPriceLevel } from "../utils/priceLevels";
+
+export { parseFirstPriceLevel };
 
 export type WatchlistEntry = {
   id: string;
@@ -44,6 +47,9 @@ export type WatchlistEntry = {
   traceId?: string;
   timeHorizon: string;
   status: WatchlistStatus;
+  entryPriceSource?: "explicit" | "text" | "fallback";
+  // The trigger quote temporarily replaces entryPrice while awaiting review.
+  plannedEntryPrice?: number | null;
   entryPrice?: number | null;
   currentPrice?: number | null;
   stopLoss?: number | null;
@@ -71,7 +77,7 @@ export type WatchlistEntry = {
 
 type CreateWatchlistEntryInput = Omit<
   WatchlistEntry,
-  "id" | "createdAt" | "updatedAt"
+  "id" | "createdAt" | "updatedAt" | "entryPriceSource" | "plannedEntryPrice"
 >;
 
 export type TradeEntry = WatchlistEntry & {
@@ -222,7 +228,7 @@ export async function listWatchlistEntries(): Promise<WatchlistEntry[]> {
     },
   });
 
-  return dedupeActiveWatchlist(rows.map((row) => normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson))));
+  return dedupeActiveWatchlist(rows.map(watchlistRowEntry));
 }
 
 export async function getWatchlistEntry(id: string): Promise<WatchlistEntry | null> {
@@ -231,7 +237,12 @@ export async function getWatchlistEntry(id: string): Promise<WatchlistEntry | nu
 
   if (!row || row.kind !== KIND_WATCHLIST) return null;
 
-  return normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson));
+  return watchlistRowEntry(row);
+}
+
+// Rollbacks restore the old payload, but advance the database version.
+export function watchlistRowEntry(row: { payloadJson: string; updatedAt: Date }): WatchlistEntry {
+  return { ...normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson)), updatedAt: row.updatedAt.toISOString() };
 }
 
 export async function listTradeEntries(): Promise<TradeEntry[]> {
@@ -283,8 +294,9 @@ export async function upsertWatchlistEntry(
       where: {
         kind: KIND_WATCHLIST,
         symbol: normalizedSymbol,
-        status: "Watching",
+        status: { in: MUTABLE_WATCHLIST_STATUSES },
       },
+      orderBy: { updatedAt: "desc" },
     }),
     listLedgerEntries(),
   ]);
@@ -298,21 +310,19 @@ export async function upsertWatchlistEntry(
   const created = !existing;
   const existingEntry = existing ? normalizeStoredEntry(parsePayload<WatchlistEntry>(existing.payloadJson)) : null;
 
-  const entryPrice =
-    input.entryPrice ??
-    existingEntry?.entryPrice ??
-    parseFirstPriceLevel(input.entryZone) ??
-    parseFirstPriceLevel(input.entryTrigger) ??
-    input.startPrice ??
-    null;
+  const parsedEntry = parseFirstPriceLevel(input.entryZone) ?? parseFirstPriceLevel(input.entryTrigger);
+  const entryPrice = input.entryPrice ?? parsedEntry ?? input.startPrice ?? null;
+  const entryPriceSource = input.entryPrice != null ? "explicit" : parsedEntry != null ? "text" : "fallback";
   const stopLoss =
     input.stopLoss ??
+    parseFirstPriceLevel(input.stopLossTrigger) ??
     existingEntry?.stopLoss ??
-    parseFirstPriceLevel(input.stopLossTrigger);
+    null;
   const takeProfit =
     input.takeProfit ??
+    parseFirstPriceLevel(input.takeProfitTrigger) ??
     existingEntry?.takeProfit ??
-    parseFirstPriceLevel(input.takeProfitTrigger);
+    null;
 
   const gate = evaluateTradeGate({
     symbol: normalizedSymbol,
@@ -338,8 +348,10 @@ export async function upsertWatchlistEntry(
         ...input,
         symbol: existingEntry.symbol,
         id: existingEntry.id,
-        traceId: existingEntry.traceId ?? input.traceId,
+        traceId: input.traceId ?? existingEntry.traceId,
         entryPrice,
+        entryPriceSource,
+        plannedEntryPrice: input.entryPrice ?? null,
         stopLoss,
         takeProfit,
         riskRewardRatio: gate.calculated.riskRewardRatio,
@@ -349,6 +361,11 @@ export async function upsertWatchlistEntry(
         gateStatus: gate.approved ? "APPROVED" : "REJECTED",
         gateReasons: gate.reasons,
         gateChecklist: gate.checklist,
+        triggerPrice: null,
+        triggeredAt: undefined,
+        triggerReason: undefined,
+        triggerWarning: undefined,
+        triggerWarningAt: undefined,
         status: "Watching",
         createdAt: existingEntry.createdAt,
         updatedAt: now,
@@ -359,6 +376,8 @@ export async function upsertWatchlistEntry(
         status: "Watching",
         id: randomUUID(),
         entryPrice,
+        entryPriceSource,
+        plannedEntryPrice: input.entryPrice ?? null,
         stopLoss,
         takeProfit,
         riskRewardRatio: gate.calculated.riskRewardRatio,
@@ -377,7 +396,7 @@ export async function upsertWatchlistEntry(
       where: {
         id: existing.id,
         kind: KIND_WATCHLIST,
-        status: "Watching",
+        status: { in: MUTABLE_WATCHLIST_STATUSES },
         updatedAt: existing.updatedAt,
       },
       data: lifecycleRowUpdate(KIND_WATCHLIST, savedEntry),
@@ -659,6 +678,7 @@ export async function markWatchlistEntryPendingConfirmation(
   input: {
     triggerPrice: number;
     triggerReason: string;
+    expectedUpdatedAt?: string;
   }
 ): Promise<WatchlistEntry | null> {
   const db = await getDb();
@@ -674,6 +694,9 @@ export async function markWatchlistEntryPendingConfirmation(
     );
   }
   if (row.status !== "Watching") return null;
+  if (input.expectedUpdatedAt !== undefined && row.updatedAt.toISOString() !== input.expectedUpdatedAt) {
+    throw new WatchlistConflictError("Watchlist setup changed while fetching the quote. Skipping stale trigger.");
+  }
 
   const current = normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson));
   const entryPrice = input.triggerPrice;
@@ -821,11 +844,12 @@ export async function skipPendingWatchlistConfirmation(id: string): Promise<Watc
   const nextEntry: WatchlistEntry = {
     ...current,
     status: "Watching",
-    entryPrice: null,
+    entryPrice: current.plannedEntryPrice ?? null,
     currentPrice: null,
     positionSize: null,
     gateStatus: undefined,
     gateReasons: [],
+    gateChecklist: undefined,
     triggerPrice: null,
     triggeredAt: undefined,
     triggerReason: undefined,
@@ -870,16 +894,22 @@ export async function updatePaperTradeEntry(
 
   const current = normalizeTradeEntry(parsePayload<TradeEntry>(row.payloadJson));
   const nextPrice = input.currentPrice ?? current.currentPrice ?? current.entryPrice;
-  const stopLossHit = isStopLossHit(current, nextPrice);
-  const now = new Date().toISOString();
+  const nextStopLoss = input.stopLoss !== undefined ? input.stopLoss : current.stopLoss;
+  const nextTakeProfit = input.takeProfit !== undefined ? input.takeProfit : current.takeProfit;
+  const stopLossUpdated = input.stopLoss !== undefined;
+  const stopLossHitNow = isStopLossHit({ ...current, stopLoss: nextStopLoss }, nextPrice);
+  const resolvedStopLossHit = stopLossUpdated
+    ? stopLossHitNow
+    : current.stopLossHit || stopLossHitNow;
+  const now = new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1)).toISOString();
   const nextTrade = withPaperTradeProfit({
     ...current,
     currentPrice: nextPrice,
     notes: input.notes ?? current.notes,
-    stopLoss: input.stopLoss ?? current.stopLoss,
-    takeProfit: input.takeProfit ?? current.takeProfit,
-    stopLossHit: current.stopLossHit || stopLossHit,
-    stopLossHitAt: current.stopLossHitAt ?? (stopLossHit ? now : undefined),
+    stopLoss: nextStopLoss,
+    takeProfit: nextTakeProfit,
+    stopLossHit: resolvedStopLossHit,
+    stopLossHitAt: resolvedStopLossHit ? (current.stopLossHitAt ?? now) : undefined,
     updatedAt: now,
   });
 
@@ -1167,8 +1197,8 @@ function normalizeTradeEntry(entry: TradeEntry): TradeEntry {
   const normalized = normalizeStoredEntry(entry);
   const isBrokerBacked = Boolean(entry.brokerOrderId || entry.brokerProvider);
   const trade = {
-    ...normalized,
     ...entry,
+    ...normalized,
     status: "Triggered" as const,
     entryDate: isBrokerBacked
       ? (entry.entryDate ?? null)
@@ -1201,8 +1231,8 @@ function normalizeTradeEntry(entry: TradeEntry): TradeEntry {
 
 function normalizeLedgerEntry(entry: LedgerEntry): LedgerEntry {
   return {
-    ...normalizeStoredEntry(entry),
     ...entry,
+    ...normalizeStoredEntry(entry),
     ledgerId: entry.ledgerId ?? randomUUID(),
   };
 }
@@ -1347,27 +1377,4 @@ export function calculateTimeInTrade(entryDate?: string | null, closedAt?: strin
   const minutes = totalMinutes % 60;
 
   return `${hours}h ${minutes}m`;
-}
-
-export function parseFirstPriceLevel(value?: string): number | null {
-  if (!value) return null;
-
-  const matches = value.matchAll(/\$?\b\d+(?:,\d{3})*(?:\.\d+)?\b/g);
-
-  for (const match of matches) {
-    const raw = match[0];
-    const nextCharacter = value[Number(match.index) + raw.length]?.toLowerCase();
-
-    if (nextCharacter === "%" || nextCharacter === "r" || nextCharacter === "x") {
-      continue;
-    }
-
-    const parsed = Number(raw.replace(/[$,]/g, ""));
-
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return parsed;
-    }
-  }
-
-  return null;
 }

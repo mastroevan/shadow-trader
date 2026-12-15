@@ -1,12 +1,13 @@
 // apps/api/src/utils/signals.ts
 
-import type { Instrument, MarketCandle, MarketQuote } from "../types/market";
+import type { Instrument, MarketCandle, MarketQuote, TechnicalIndicators } from "../types/market";
 
 export type MarketSignal = {
   type:
     | "INTRADAY_MOMENTUM"
     | "VWAP_POSITION"
     | "EMA_ALIGNMENT"
+    | "SMA_20"
     | "RSI_14"
     | "VOLUME_SPIKE"
     | "RANGE_BREAKOUT"
@@ -29,6 +30,7 @@ type GenerateSignalsInput = {
   quote: MarketQuote;
   candles?: MarketCandle[];
   news?: NewsItem[];
+  technicals?: TechnicalIndicators | null;
   /** Current time in ms; injectable for tests. */
   now?: number;
 };
@@ -38,6 +40,7 @@ export function generateSignals({
   quote,
   candles = [],
   news = [],
+  technicals = null,
   now = Date.now(),
 }: GenerateSignalsInput): MarketSignal[] {
   const signals: MarketSignal[] = [];
@@ -98,6 +101,22 @@ export function generateSignals({
           : spreadPct < -0.1
             ? `EMA 9 is below EMA 20, showing short-term bearish trend alignment.`
             : "EMA 9 and EMA 20 are tightly aligned, suggesting no clear short-term trend edge.",
+    });
+  }
+
+  if (technicals?.sma20 && technicals.sma20 > 0 && latestPrice > 0) {
+    const smaDistancePct = ((latestPrice - technicals.sma20) / technicals.sma20) * 100;
+    signals.push({
+      type: "SMA_20",
+      label: "Price vs 20-day SMA",
+      value: Number(smaDistancePct.toFixed(2)),
+      unit: "percent",
+      interpretation:
+        smaDistancePct > 0.5
+          ? `Price is above its 20-day SMA (${technicals.sma20}), supporting a bullish daily trend bias.`
+          : smaDistancePct < -0.5
+            ? `Price is below its 20-day SMA (${technicals.sma20}), reflecting bearish daily trend pressure.`
+            : `Price is near its 20-day SMA (${technicals.sma20}), indicating daily mean equilibrium.`,
     });
   }
 
@@ -188,14 +207,26 @@ export function generateSignals({
     });
   }
 
+  const quoteTsMs =
+    quote.timestamp > 0
+      ? quote.timestamp > 1e12
+        ? quote.timestamp
+        : quote.timestamp * 1000
+      : 0;
+  const maxStaleMs = instrument.assetClass === "crypto" ? 15 * 60_000 : 5 * 86_400_000;
+  const quoteAgeMs = quoteTsMs > 0 ? now - quoteTsMs : Number.POSITIVE_INFINITY;
+  const isQuoteFresh =
+    quoteTsMs > 0 && quoteAgeMs >= -5 * 60_000 && quoteAgeMs <= maxStaleMs;
+
   signals.push({
     type: "QUOTE_HEALTH",
     label: "Quote health",
-    value: quote.timestamp > 0 ? "valid" : "stale_or_missing",
+    value: isQuoteFresh ? "valid" : "stale_or_missing",
     unit: "status",
-    interpretation:
-      quote.timestamp > 0
-        ? `${quote.source} returned a usable quote timestamp.`
+    interpretation: isQuoteFresh
+      ? `${quote.source} returned a fresh quote timestamp.`
+      : quoteTsMs > 0
+        ? `${quote.source} quote timestamp is stale (${Math.round(quoteAgeMs / 60_000)}m old).`
         : "Quote timestamp is missing or stale.",
   });
 
@@ -271,7 +302,9 @@ function calculateRsi(values: number[], period: number): number | null {
     averageLoss = (averageLoss * (period - 1) + loss) / period;
   }
 
-  if (averageLoss === 0) return 100;
+  if (averageLoss === 0) {
+    return averageGain === 0 ? 50 : 100;
+  }
 
   const relativeStrength = averageGain / averageLoss;
 

@@ -5,6 +5,8 @@ import {
   LedgerEntry,
   SavedWatchlistEntry,
   SignalDetail,
+  SetupComparisonResult,
+  ModelComparisonItem,
   TradePlan,
   TradingThesis,
   TrustLedgerInsights,
@@ -24,24 +26,34 @@ export function getWatchlistDecision(
   if (savedEntry && (confidencePct ?? 0) >= AUTO_WATCHLIST_CONFIDENCE) return 'auto-added';
   if (savedEntry) return 'added';
   if (confidencePct === null) return 'waiting';
-  if (confidencePct >= AUTO_WATCHLIST_CONFIDENCE) return 'auto-added';
   if (confidencePct >= MANUAL_WATCHLIST_CONFIDENCE) return 'manual';
   return 'rejected';
 }
 
+export function isShortDirection(direction?: string): boolean {
+  const normalized = direction?.toUpperCase() ?? '';
+  return normalized.includes('BEAR') || normalized.includes('SHORT');
+}
+
 export function getFeaturedSignals(signals: SignalDetail[]): SignalDetail[] {
-  return signals.filter((signal) =>
-    [
-      'INTRADAY_MOMENTUM',
-      'VWAP_POSITION',
-      'EMA_ALIGNMENT',
-      'RSI_14',
-      'VOLUME_SPIKE',
-      'RANGE_BREAKOUT',
-      'SPREAD_LIQUIDITY',
-      'NEWS_SENTIMENT',
-    ].includes(signal.type ?? '')
-  );
+  const allowed = new Set([
+    'INTRADAY_MOMENTUM',
+    'VWAP_POSITION',
+    'EMA_ALIGNMENT',
+    'SMA_20',
+    'RSI_14',
+    'VOLUME_SPIKE',
+    'RANGE_BREAKOUT',
+    'SPREAD_LIQUIDITY',
+    'NEWS_SENTIMENT',
+  ]);
+  const seen = new Set<string>();
+  return signals.filter((signal) => {
+    const key = signal.type ?? '';
+    if (!allowed.has(key) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 export function getStrategy(thesis?: TradingThesis): string {
@@ -129,15 +141,42 @@ export function directionClass(direction?: string): string {
   return 'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300';
 }
 
+export function comparisonAnalysis(item: ModelComparisonItem, comparison: SetupComparisonResult): AnalyzeResponse {
+  if (!item.success || !item.thesis) throw new Error('A successful model result is required.');
+  const signalDetails = comparison.signalDetails ?? [];
+  return {
+    thesis: item.thesis,
+    traceId: item.thesis.traceId,
+    agentStatus: 'AI_AGENT',
+    riskFields: item.riskFields ?? deriveTradeRiskFields(item.thesis, signalDetails),
+    quote: comparison.quote,
+    candles: comparison.candles ?? [],
+    signalDetails,
+    signals: comparison.signals ?? [],
+    news: comparison.news ?? [],
+    meta: {
+      symbol: comparison.symbol,
+      instrument: comparison.instrument,
+      originalInput: comparison.symbol,
+      analyzedAt: new Date().toISOString(),
+      quoteSource: comparison.quote?.source,
+      candleSource: comparison.candleSource,
+      candleCount: comparison.candles?.length,
+    },
+  };
+}
+
 export function deriveTradeRiskFields(thesis: TradingThesis, signals: SignalDetail[]) {
   const volumeSignal = signals.find((signal) => signal.type === 'VOLUME_SPIKE');
   const volumeRatio = typeof volumeSignal?.value === 'number' ? volumeSignal.value : null;
   const trendSignals = signals
     .filter((signal) => ['INTRADAY_MOMENTUM', 'EMA_ALIGNMENT', 'VWAP_POSITION'].includes(signal.type ?? ''))
-    .map((signal) => (typeof signal.value === 'number' ? Math.min(Math.abs(signal.value) / 2, 1) : 0));
+    .map((signal) => (typeof signal.value === 'number' ? Math.max(-1, Math.min(signal.value / 2, 1)) : 0));
   const trendStrength =
     trendSignals.length > 0
-      ? Number((trendSignals.reduce((sum, value) => sum + value, 0) / trendSignals.length).toFixed(2))
+      ? Number(
+          Math.abs(trendSignals.reduce((sum, value) => sum + value, 0) / trendSignals.length).toFixed(2)
+        )
       : null;
 
   return {
@@ -279,10 +318,9 @@ export function getTrustLedgerInsights(entries: LedgerEntry[]): TrustLedgerInsig
   const annualizationFactor = Math.sqrt(Math.min(closedTrades.length, 252));
   const sharpeRatio = stdDev > 0 ? Number(((meanReturn / stdDev) * annualizationFactor).toFixed(2)) : 0;
 
-  const negativeReturns = pnlList.filter((val) => val < 0);
   const downsideVariance =
-    negativeReturns.length > 0
-      ? negativeReturns.reduce((sum, val) => sum + Math.pow(val, 2), 0) / negativeReturns.length
+    pnlList.length > 0
+      ? pnlList.reduce((sum, val) => sum + (val < 0 ? Math.pow(val, 2) : 0), 0) / pnlList.length
       : 0;
   const downsideStdDev = Math.sqrt(downsideVariance);
   const sortinoRatio =

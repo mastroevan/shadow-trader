@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   averageNumbers,
+  comparisonAnalysis,
   confidenceBucket,
   countBy,
   deriveTradeRiskFields,
@@ -16,6 +17,7 @@ import {
   getTriggerType,
   getTrustLedgerInsights,
   getWatchlistDecision,
+  isShortDirection,
   isTriggeredReviewStatus,
   watchlistStatusClass,
 } from '../app/utils/tradeLogic';
@@ -52,9 +54,10 @@ describe('tradeLogic', () => {
       updatedAt: '2026-10-15T00:00:00Z',
     };
 
-    it('returns auto-added for confidence >= 75%', () => {
-      assert.equal(getWatchlistDecision(80, null), 'auto-added');
-      assert.equal(getWatchlistDecision(75, null), 'auto-added');
+    it('requires savedEntry before reporting auto-added even when confidence >= 75%', () => {
+      assert.equal(getWatchlistDecision(80, null), 'manual');
+      assert.equal(getWatchlistDecision(75, null), 'manual');
+      assert.equal(getWatchlistDecision(80, dummyEntry), 'auto-added');
     });
 
     it('returns manual for confidence between 60% and 74%', () => {
@@ -78,16 +81,28 @@ describe('tradeLogic', () => {
   });
 
   describe('getFeaturedSignals', () => {
-    it('filters for core indicators', () => {
+    it('filters for core indicators and deduplicates repeated signal types', () => {
       const signals: SignalDetail[] = [
         { type: 'INTRADAY_MOMENTUM', label: 'Momentum', value: 0.8 },
+        { type: 'INTRADAY_MOMENTUM', label: 'Momentum Duplicate', value: 0.8 },
+        { type: 'SMA_20', label: '20-Day SMA', value: 1.2 },
         { type: 'CUSTOM_UNKNOWN', label: 'Custom', value: 1.0 },
         { type: 'RSI_14', label: 'RSI', value: 55 },
       ];
       const featured = getFeaturedSignals(signals);
-      assert.equal(featured.length, 2);
+      assert.equal(featured.length, 3);
       assert.equal(featured[0].type, 'INTRADAY_MOMENTUM');
-      assert.equal(featured[1].type, 'RSI_14');
+      assert.equal(featured[1].type, 'SMA_20');
+      assert.equal(featured[2].type, 'RSI_14');
+    });
+  });
+
+  describe('isShortDirection', () => {
+    it('identifies bearish and short directions', () => {
+      assert.equal(isShortDirection('SHORT'), true);
+      assert.equal(isShortDirection('BEARISH'), true);
+      assert.equal(isShortDirection('LONG'), false);
+      assert.equal(isShortDirection('BULLISH'), false);
     });
   });
 
@@ -149,6 +164,15 @@ describe('tradeLogic', () => {
       assert.ok(typeof risk.trendStrength === 'number');
       assert.equal(risk.marketCondition, 'Bullish momentum');
       assert.equal(risk.triggerType, 'BREAKOUT');
+    });
+
+    it('cancels opposing directional trend signals instead of inflating trendStrength', () => {
+      const opposing: SignalDetail[] = [
+        { type: 'INTRADAY_MOMENTUM', value: 2.0 },
+        { type: 'VWAP_POSITION', value: -2.0 },
+      ];
+      const risk = deriveTradeRiskFields({}, opposing);
+      assert.equal(risk.trendStrength, 0);
     });
 
     it('flags lack of volume confirmation when volume ratio < 1.2', () => {
@@ -265,4 +289,26 @@ describe('tradeLogic', () => {
       assert.equal(insights.cumulativePnlCurve.length, 2);
     });
   });
+});
+
+it('applies only the selected thesis and risk evidence, excluding price-level SMA from fallback trend strength', () => {
+  const result = {
+    symbol: 'NVDA',
+    comparisons: [],
+    consensus: { symbol: 'NVDA', majorityBias: 'SPLIT', majorityDirection: 'SPLIT', modelsCompared: 2,
+      agreementScore: 0.5, averageConfidence: 0.85, divergenceDetected: true },
+    signalDetails: [
+      { type: 'SMA_20', value: 500, label: 'SMA', interpretation: '' },
+      { type: 'INTRADAY_MOMENTUM', value: -1.4, label: 'Momentum', interpretation: '' },
+    ],
+  };
+  const item = { success: true, provider: 'google', model: 'test',
+    thesis: { traceId: 'fresh', setup: { setupType: 'PULLBACK' } } };
+  assert.equal(comparisonAnalysis(item, result).riskFields?.trendStrength, 0.7);
+  const riskFields = { triggerType: 'PULLBACK', trendStrength: 0.27, volumeRatio: 1.6 };
+  const selected = comparisonAnalysis({ ...item, riskFields }, result);
+  assert.deepEqual(selected.riskFields, riskFields);
+  assert.equal(selected.traceId, 'fresh');
+  assert.equal(selected.thesisRecord, undefined);
+  assert.equal(selected.meta?.symbol, 'NVDA');
 });

@@ -86,7 +86,7 @@ export function AnalysisDetailsModal({
         <div className="flex-1 overflow-y-auto p-5">
           <div className="grid gap-5">
             {result.agentStatus === 'RULE_BASED_FALLBACK' && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm font-semibold leading-6 text-amber-900">
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm font-semibold leading-6 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
                 {getFallbackNotice(result.agentFailure)}
               </div>
             )}
@@ -191,7 +191,7 @@ export function AnalysisDetailsModal({
               )}
             </Panel>
 
-            <section className="rounded-lg border border-amber-200 bg-amber-50 p-6 text-amber-950 shadow-sm">
+            <section className="rounded-lg border border-amber-200 bg-amber-50 p-6 text-amber-950 shadow-sm dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-100">
               <p className="text-sm font-bold uppercase">Risk Explanation</p>
               <p className="mt-3 leading-7">{thesis?.riskExplanation || 'No risk explanation returned.'}</p>
             </section>

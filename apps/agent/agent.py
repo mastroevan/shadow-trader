@@ -87,14 +87,15 @@ def get_selected_model(provider: str = "openai") -> tuple[str, str]:
 
     if provider == "anthropic":
         if mode == "deep":
-            selected_model = os.getenv("ANTHROPIC_MODEL_DEEP", "claude-3-5-sonnet-20241022")
+            selected_model = os.getenv("ANTHROPIC_MODEL_DEEP", "claude-sonnet-4-5-20250929")
         else:
-            selected_model = os.getenv("ANTHROPIC_MODEL_FAST", "claude-3-5-haiku-20241022")
+            selected_model = os.getenv("ANTHROPIC_MODEL_FAST", "claude-haiku-4-5-20251001")
     elif provider == "google":
-        if mode == "deep":
-            selected_model = os.getenv("GOOGLE_MODEL_DEEP", "gemini-1.5-pro")
-        else:
-            selected_model = os.getenv("GOOGLE_MODEL_FAST", "gemini-2.0-flash")
+        try:
+            from apps.agent.providers import resolve_provider_and_model
+        except ModuleNotFoundError:
+            from providers import resolve_provider_and_model
+        _, selected_model, mode = resolve_provider_and_model(provider, requested_mode=mode)
     else:
         if mode == "deep":
             selected_model = os.getenv("OPENAI_MODEL_DEEP", "gpt-4o")

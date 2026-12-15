@@ -238,12 +238,12 @@ def test_resolve_provider_and_model_all_providers():
 
     p, m, mode = resolve_provider_and_model("anthropic", None, "deep")
     assert p == "anthropic"
-    assert m == "claude-3-5-sonnet-20241022"
+    assert m == "claude-sonnet-4-5-20250929"
     assert mode == "deep"
 
     p, m, mode = resolve_provider_and_model("google", None, "fast")
     assert p == "google"
-    assert m == "gemini-2.0-flash"
+    assert m == "gemini-3.5-flash-lite"
     assert mode == "fast"
 
 
@@ -300,7 +300,7 @@ def test_compare_models_endpoint_consensus():
     req = CompareRequest(
         targets=[
             CompareTarget(provider="openai", model="gpt-4o-mini"),
-            CompareTarget(provider="anthropic", model="claude-3-5-haiku-20241022"),
+            CompareTarget(provider="anthropic", model="claude-haiku-4-5-20251001"),
         ],
         analysis=AnalyzeRequest(symbol="BTC/USD", quote={"price": 68000}),
     )
@@ -314,3 +314,145 @@ def test_compare_models_endpoint_consensus():
         assert result["consensus"]["averageConfidence"] == 0.85
         assert len(result["comparisons"]) == 2
 
+
+def test_compare_models_runs_in_parallel_caps_targets_and_reports_failures_honestly():
+    import threading
+    import time
+    from fastapi import HTTPException
+    from server import compare_models, CompareRequest, CompareTarget
+
+    # 1. Cap targets at 5
+    too_many = CompareRequest(
+        targets=[CompareTarget(provider="openai", model="gpt-4o-mini") for _ in range(6)],
+        analysis=AnalyzeRequest(symbol="NVDA", quote={"price": 120}),
+    )
+    with pytest.raises(HTTPException) as exc:
+        compare_models(too_many)
+    assert exc.value.status_code == 400
+
+    # 2. Parallel execution + honest partial failure reporting
+    barrier = threading.Barrier(3, timeout=2.0)
+    valid_json = """{
+        "symbol": "NVDA",
+        "direction": "BULLISH",
+        "thesis": "Breakout above VWAP.",
+        "strategy": "Momentum",
+        "tradingStyle": "Day Trading",
+        "analysisTimeframe": "5m",
+        "expectedHold": "1-2 hours",
+        "analysisReason": "Momentum confirmation.",
+        "confidenceScore": 0.8,
+        "bullishFactors": ["Above VWAP", "Strong volume"],
+        "bearishFactors": ["Extended intraday", "Resistance overhead"],
+        "riskExplanation": "Stop below VWAP.",
+        "suggestedAction": "WATCH",
+        "timeHorizon": "SHORT",
+        "setup": {
+            "bias": "LONG",
+            "setupType": "BREAKOUT",
+            "entryZone": "120-121",
+            "stopLoss": "118",
+            "takeProfit": "125",
+            "riskReward": "2.0:1",
+            "maxHoldTime": "2h",
+            "warnings": ["Watch volume"]
+        },
+        "tradePlan": {
+            "entryTrigger": "Break above 121",
+            "invalidation": "Drop below 118",
+            "watchConditions": ["Hold above VWAP"]
+        },
+        "watchlistEntry": {
+            "symbol": "NVDA",
+            "reason": "Breakout",
+            "direction": "BULLISH",
+            "confidenceScore": 0.8,
+            "createdAt": "2026-10-17T00:00:00Z"
+        }
+    }"""
+
+    def fake_analyze(_prompt, provider, model):
+        # All 3 threads must reach the barrier concurrently to prove parallel execution!
+        barrier.wait()
+        if provider == "anthropic":
+            raise HTTPException(status_code=502, detail="ANTHROPIC_API_KEY is not configured.")
+        return valid_json
+
+    req = CompareRequest(
+        targets=[
+            CompareTarget(provider="openai", model="gpt-4o-mini"),
+            CompareTarget(provider="anthropic", model="claude-haiku-4-5-20251001"),
+            CompareTarget(provider="google", model="gemini-3.5-flash-lite"),
+        ],
+        analysis=AnalyzeRequest(symbol="NVDA", quote={"price": 120}),
+    )
+
+    with patch("server.analyze_structured_prompt", side_effect=fake_analyze):
+        res = compare_models(req)
+        assert [c["provider"] for c in res["comparisons"]] == ["openai", "anthropic", "google"]
+        assert res["comparisons"][0]["success"] is True
+        assert res["comparisons"][1]["success"] is False
+        assert "ANTHROPIC_API_KEY" in res["comparisons"][1]["error"]
+        assert "thesis" not in res["comparisons"][1]
+        assert res["comparisons"][2]["success"] is True
+        assert res["consensus"]["modelsCompared"] == 2
+        assert res["consensus"]["failedTargets"] == 1
+        assert res["consensus"]["totalTargets"] == 3
+
+
+def test_parse_agent_json_handles_leading_prose_and_fenced_json():
+    from server import parse_agent_json
+
+    fenced_with_prose = 'Here is the thesis analysis:\n```json\n{"symbol": "NVDA", "direction": "BULLISH"}\n```\nLet me know if you need more.'
+    assert parse_agent_json(fenced_with_prose) == {"symbol": "NVDA", "direction": "BULLISH"}
+
+    bare_with_prose = 'Analysis complete: {"symbol": "BTC/USD", "direction": "BEARISH"} (end)'
+    assert parse_agent_json(bare_with_prose) == {"symbol": "BTC/USD", "direction": "BEARISH"}
+
+
+
+def test_comparison_tie_and_insufficient_responses_do_not_claim_consensus():
+    from server import compare_models, CompareRequest, CompareTarget
+
+    def analyze(_prompt, provider, _model):
+        if provider == "anthropic":
+            raise RuntimeError("Unavailable")
+        return provider
+
+    def thesis(provider, _symbol):
+        long = provider == "openai"
+        return {"direction": "BULLISH" if long else "BEARISH",
+                "confidenceScore": 0.8, "setup": {"bias": "LONG" if long else "SHORT"}}
+
+    def consensus(providers):
+        request = CompareRequest(
+            targets=[CompareTarget(provider=p) for p in providers],
+            analysis=AnalyzeRequest(symbol="NVDA", quote={"price": 120}),
+        )
+        return compare_models(request)["consensus"]
+
+    with patch("server.analyze_structured_prompt", side_effect=analyze), \
+            patch("server.parse_agent_json", side_effect=lambda value: value), \
+            patch("server.validate_thesis_payload", side_effect=thesis):
+        for providers in [["openai", "google"], ["google", "openai"]]:
+            tied = consensus(providers)
+            assert tied["majorityBias"] == tied["majorityDirection"] == "SPLIT"
+            assert tied["agreementScore"] == 0.5
+        for providers in [["openai", "anthropic"], ["anthropic"]]:
+            insufficient = consensus(providers)
+            assert insufficient["majorityBias"] == insufficient["majorityDirection"] == "INSUFFICIENT"
+            assert insufficient["agreementScore"] is None
+
+
+def test_google_defaults_and_retired_overrides_resolve_to_the_actual_model():
+    from providers import resolve_provider_and_model
+    from agent import get_selected_model
+
+    for mode, old, current in [("fast", "gemini-2.5-flash", "gemini-3.5-flash-lite"),
+                               ("deep", "gemini-2.5-pro", "gemini-3.8-flash")]:
+        with patch.dict(os.environ, {"SHADOW_TRADER_MODE": mode}, clear=True):
+            assert resolve_provider_and_model("google")[1] == current
+            os.environ[f"GOOGLE_MODEL_{mode.upper()}"] = old
+            assert get_selected_model("google") == (mode, current)
+            assert resolve_provider_and_model("google", old)[1] == current
+            assert resolve_provider_and_model("google", "custom-model")[1] == "custom-model"
