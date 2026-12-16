@@ -84,6 +84,29 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
+## Running the tests
+
+Use Node 22 and Python 3.11. From the repository root, activate the agent environment and install its test dependencies. Set `TEST_DATABASE_URL` to a dedicated, disposable PostgreSQL database whose role can create databases. The migration and isolation tests create and remove temporary sibling databases on the same server. Never use a production database for testing.
+
+```bash
+source apps/agent/venv/bin/activate
+python -m pip install -r apps/agent/requirements-dev.txt
+npm run build --prefix apps/api
+DATABASE_URL="" npm test
+DATABASE_URL="" npm run test:integration --prefix apps/api
+```
+
+The root command runs API, web and agent tests. Without `TEST_DATABASE_URL`, database tests are skipped. The separate integration command repeats the database suite serially. Build the API first because shutdown tests launch the compiled server.
+
+Run the Chromium keyboard tests separately from `apps/web` after installing the web dependencies.
+
+```bash
+npx playwright install chromium --only-shell
+npm run test:browser
+```
+
+For a database created before Prisma migration tracking, see the [legacy upgrade procedure](docs/deployment.md#existing-installation-without-prisma-history).
+
 ## Environment Variables
 
 Required:

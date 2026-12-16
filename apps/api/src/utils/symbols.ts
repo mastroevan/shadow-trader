@@ -88,6 +88,52 @@ export function getAliasSuggestion(
   return STOCK_ALIASES[key] || CRYPTO_ALIASES[key] || null;
 }
 
+export function getCanonicalSymbolVariants(input: string): string[] {
+  const trimmed = input.trim();
+  if (!trimmed) return [];
+
+  const rawUpper = trimmed.toUpperCase();
+  if (!isValidTickerFormat(trimmed)) {
+    return [rawUpper];
+  }
+
+  const resolved = resolveInstrument({ symbol: trimmed });
+  const variants = new Set<string>([rawUpper]);
+
+  if (resolved.symbol) variants.add(resolved.symbol.toUpperCase());
+  if (resolved.displaySymbol) variants.add(resolved.displaySymbol.toUpperCase());
+
+  if (resolved.assetClass === "crypto" && resolved.baseAsset && resolved.quoteAsset) {
+    const base = resolved.baseAsset.toUpperCase();
+    const quote = resolved.quoteAsset.toUpperCase();
+    // Historical labels can use a name on either side of a delimited pair.
+    const aliasesFor = (asset: string) => new Set([
+      asset,
+      ...Object.keys(CRYPTO_ALIASES)
+        .filter((alias) => CRYPTO_ALIASES[alias] === asset)
+        .map((alias) => alias.toUpperCase()),
+    ]);
+    const quotes = aliasesFor(quote);
+    for (const baseName of aliasesFor(base)) {
+      if (quote === "USD") variants.add(baseName);
+      for (const quoteName of quotes) {
+        variants.add(`${baseName}-${quoteName}`);
+        variants.add(`${baseName}/${quoteName}`);
+      }
+    }
+    variants.add(`${base}${quote}`);
+  } else if (resolved.assetClass === "stock" && resolved.symbol) {
+    const canonicalStock = resolved.symbol.toUpperCase();
+    for (const [alias, canonical] of Object.entries(STOCK_ALIASES)) {
+      if (canonical === canonicalStock) {
+        variants.add(alias.toUpperCase());
+      }
+    }
+  }
+
+  return Array.from(variants).filter(Boolean);
+}
+
 export function resolveInstrument(input: {
   symbol: string;
   assetClass?: unknown;

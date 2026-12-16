@@ -1,14 +1,28 @@
-import { signIn } from "@/auth";
+import { redirect } from "next/navigation";
+import { auth, signIn } from "@/auth";
+import {
+  getLoginErrorMessage,
+  isAllowedEmail,
+  sanitizeCallbackUrl,
+} from "@/authAllowlist";
 
 export default async function LoginPage({
   searchParams,
 }: {
   searchParams?: Promise<{
     callbackUrl?: string;
+    error?: string;
   }>;
 }) {
   const resolvedSearchParams = await searchParams;
-  const callbackUrl = resolvedSearchParams?.callbackUrl ?? "/";
+  const callbackUrl = sanitizeCallbackUrl(resolvedSearchParams?.callbackUrl);
+  const errorMessage = getLoginErrorMessage(resolvedSearchParams?.error);
+
+  const session = await auth();
+  if (isAllowedEmail(session?.user?.email)) {
+    redirect(callbackUrl);
+  }
+
   const googleEnabled = Boolean(
     process.env.AUTH_GOOGLE_ID && process.env.AUTH_GOOGLE_SECRET
   );
@@ -23,6 +37,15 @@ export default async function LoginPage({
         <p className="mt-3 text-sm leading-6 text-zinc-300">
           Sign in to access your trading research workspace.
         </p>
+
+        {errorMessage && (
+          <div
+            role="alert"
+            className="mt-4 rounded-lg border border-red-800 bg-red-950/60 p-3 text-xs font-semibold leading-5 text-red-200"
+          >
+            {errorMessage}
+          </div>
+        )}
 
         <form
           className="mt-6"

@@ -82,11 +82,21 @@ def get_tools():
     ]
 
 
-def get_selected_model(provider: str = "openai") -> tuple[str, str]:
-    mode = os.getenv("SHADOW_TRADER_MODE", "fast").lower()
+LANGGRAPH_RECURSION_LIMIT = 8
+
+
+class UnsupportedChatProviderError(ValueError):
+    """Raised when chat/tool-calling mode is requested for an unavailable provider."""
+
+
+def get_selected_model(
+    provider: str = "openai",
+    mode: Optional[str] = None,
+) -> tuple[str, str]:
+    resolved_mode = (mode or os.getenv("SHADOW_TRADER_MODE", "fast")).lower()
 
     if provider == "anthropic":
-        if mode == "deep":
+        if resolved_mode == "deep":
             selected_model = os.getenv("ANTHROPIC_MODEL_DEEP", "claude-sonnet-4-5-20250929")
         else:
             selected_model = os.getenv("ANTHROPIC_MODEL_FAST", "claude-haiku-4-5-20251001")
@@ -95,14 +105,16 @@ def get_selected_model(provider: str = "openai") -> tuple[str, str]:
             from apps.agent.providers import resolve_provider_and_model
         except ModuleNotFoundError:
             from providers import resolve_provider_and_model
-        _, selected_model, mode = resolve_provider_and_model(provider, requested_mode=mode)
+        _, selected_model, resolved_mode = resolve_provider_and_model(
+            provider, requested_mode=resolved_mode
+        )
     else:
-        if mode == "deep":
+        if resolved_mode == "deep":
             selected_model = os.getenv("OPENAI_MODEL_DEEP", "gpt-4o")
         else:
             selected_model = os.getenv("OPENAI_MODEL_FAST", "gpt-4o-mini")
 
-    return mode, selected_model
+    return resolved_mode, selected_model
 
 
 def get_openai_timeout_seconds() -> float:
@@ -117,33 +129,68 @@ def get_openai_timeout_seconds() -> float:
 
 
 def create_chat_model(provider: str, model_name: str, timeout: float):
-    if provider == "anthropic":
+    normalized = (provider or "openai").lower()
+    if normalized == "openai":
+        return ChatOpenAI(
+            model=model_name,
+            temperature=0,
+            timeout=timeout,
+        )
+
+    if normalized == "anthropic":
         try:
             from langchain_anthropic import ChatAnthropic
-            api_key = os.getenv("ANTHROPIC_API_KEY")
-            return ChatAnthropic(model=model_name, temperature=0, timeout=timeout, api_key=api_key)
-        except ImportError:
-            pass
-    elif provider == "google":
+        except ImportError as exc:
+            raise UnsupportedChatProviderError(
+                "Chat mode with provider 'anthropic' requires the optional 'langchain-anthropic' package."
+            ) from exc
+        api_key = os.getenv("ANTHROPIC_API_KEY")
+        if not api_key:
+            raise UnsupportedChatProviderError("ANTHROPIC_API_KEY is not configured for chat mode.")
+        return ChatAnthropic(model=model_name, temperature=0, timeout=timeout, api_key=api_key)
+
+    if normalized == "google":
         try:
             from langchain_google_genai import ChatGoogleGenerativeAI
-            api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-            return ChatGoogleGenerativeAI(model=model_name, temperature=0, timeout=timeout, google_api_key=api_key)
-        except ImportError:
-            pass
+        except ImportError as exc:
+            raise UnsupportedChatProviderError(
+                "Chat mode with provider 'google' requires the optional 'langchain-google-genai' package."
+            ) from exc
+        api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        if not api_key:
+            raise UnsupportedChatProviderError("GEMINI_API_KEY or GOOGLE_API_KEY is not configured for chat mode.")
+        return ChatGoogleGenerativeAI(model=model_name, temperature=0, timeout=timeout, google_api_key=api_key)
 
-    # Default to ChatOpenAI
-    return ChatOpenAI(
-        model=model_name if provider == "openai" else "gpt-4o-mini",
-        temperature=0,
-        timeout=timeout,
-    )
+    raise UnsupportedChatProviderError(f"Unsupported chat provider '{provider}'.")
 
 
-def build_agent(provider: str = "openai", model: Optional[str] = None, use_tools: bool = True):
-    mode, default_model = get_selected_model(provider)
+def normalize_message_content(content: object) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        pieces: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                pieces.append(item)
+            elif isinstance(item, dict):
+                text = item.get("text")
+                if isinstance(text, str):
+                    pieces.append(text)
+        return "".join(pieces)
+    return str(content)
+
+
+def build_agent(
+    provider: str = "openai",
+    model: Optional[str] = None,
+    use_tools: bool = True,
+    mode: Optional[str] = None,
+):
+    resolved_mode, default_model = get_selected_model(provider, mode=mode)
     selected_model = model or default_model
-    print(f"Using {provider.capitalize()} model: {selected_model} ({mode} mode)")
+    print(f"Using {provider.capitalize()} model: {selected_model} ({resolved_mode} mode)")
 
     chat_model = create_chat_model(
         provider=provider,
@@ -198,17 +245,24 @@ def analyze(
     provider: str = "openai",
     model: Optional[str] = None,
     use_tools: bool = True,
+    mode: Optional[str] = None,
 ) -> str:
-    agent = build_agent(provider=provider, model=model, use_tools=use_tools)
+    agent = build_agent(provider=provider, model=model, use_tools=use_tools, mode=mode)
     result = agent.invoke(
         {
             "messages": [
                 HumanMessage(content=question)
             ]
-        }
+        },
+        config={"recursion_limit": LANGGRAPH_RECURSION_LIMIT},
     )
 
-    return result["messages"][-1].content
+    messages = result.get("messages") if isinstance(result, dict) else None
+    if not messages:
+        return ""
+    last_message = messages[-1]
+    raw_content = getattr(last_message, "content", last_message)
+    return normalize_message_content(raw_content)
 
 
 

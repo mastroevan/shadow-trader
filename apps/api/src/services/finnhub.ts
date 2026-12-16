@@ -1,6 +1,5 @@
-// apps/api/src/services/finnhub.ts
-
-import { fetchWithTimeout } from "../utils/fetchWithTimeout";
+import { setTimeout as delay } from "node:timers/promises";
+import { fetchTextWithTimeout } from "../utils/fetchWithTimeout";
 import type { MarketCandle, MarketQuote, TechnicalIndicators, Timeframe } from "../types/market";
 
 export type FinnhubQuote = MarketQuote;
@@ -60,25 +59,27 @@ function isTransientMarketError(error: unknown): boolean {
   return false;
 }
 
-export async function getFinnhubQuote(symbol: string): Promise<FinnhubQuote> {
+export async function getFinnhubQuote(symbol: string, signal?: AbortSignal): Promise<FinnhubQuote> {
   const cleanSymbol = symbol.trim().toUpperCase();
 
   try {
-    return await withRetry(() => getFinnhubQuoteOnce(cleanSymbol), {
+    return await withRetry(() => getFinnhubQuoteOnce(cleanSymbol, signal), {
       attempts: MARKET_DATA_RETRIES,
+      signal,
       label: `Finnhub quote ${cleanSymbol}`,
     });
   } catch (error) {
+    signal?.throwIfAborted();
     console.warn(
       `Finnhub quote failed for ${cleanSymbol}; trying Yahoo fallback:`,
       error
     );
 
-    return getYahooQuoteFallback(cleanSymbol);
+    return getYahooQuoteFallback(cleanSymbol, signal);
   }
 }
 
-async function getFinnhubQuoteOnce(cleanSymbol: string): Promise<FinnhubQuote> {
+async function getFinnhubQuoteOnce(cleanSymbol: string, signal?: AbortSignal): Promise<FinnhubQuote> {
   const token = process.env.FINNHUB_API_KEY;
 
   if (!token) {
@@ -87,7 +88,8 @@ async function getFinnhubQuoteOnce(cleanSymbol: string): Promise<FinnhubQuote> {
 
   const url = `${FINNHUB_BASE_URL}/quote?symbol=${encodeURIComponent(cleanSymbol)}`;
 
-  const response = await fetchWithTimeout(url, {
+  const { response, text } = await fetchTextWithTimeout(url, {
+    signal,
     headers: finnhubHeaders(token),
   });
 
@@ -95,7 +97,7 @@ async function getFinnhubQuoteOnce(cleanSymbol: string): Promise<FinnhubQuote> {
     throw new HttpStatusError(`Finnhub quote request failed: ${response.status}`, response.status);
   }
 
-  const data = (await response.json()) as FinnhubQuoteResponse;
+  const data = JSON.parse(text) as FinnhubQuoteResponse;
   const price = Number(data.c ?? 0);
   if (!Number.isFinite(price) || price <= 0) {
     throw new Error(`Finnhub quote returned non-positive price for ${cleanSymbol}`);
@@ -116,12 +118,14 @@ async function getFinnhubQuoteOnce(cleanSymbol: string): Promise<FinnhubQuote> {
 }
 
 export async function getFinnhubCompanyNews(
-  symbol: string
+  symbol: string,
+  signal?: AbortSignal
 ): Promise<FinnhubNewsItem[]> {
   const cleanSymbol = symbol.trim().toUpperCase();
 
-  return withRetry(() => getFinnhubCompanyNewsOnce(cleanSymbol), {
+  return withRetry(() => getFinnhubCompanyNewsOnce(cleanSymbol, signal), {
     attempts: MARKET_DATA_RETRIES,
+    signal,
     label: `Finnhub company news ${cleanSymbol}`,
   });
 }
@@ -131,18 +135,18 @@ const CRYPTO_NAMES: Record<string, string[]> = {
   DOGE: ["dogecoin"], XRP: ["ripple"], ADA: ["cardano"], AVAX: ["avalanche"],
 };
 
-export async function getFinnhubCryptoNews(baseAsset: string): Promise<FinnhubNewsItem[]> {
+export async function getFinnhubCryptoNews(baseAsset: string, signal?: AbortSignal): Promise<FinnhubNewsItem[]> {
   const token = process.env.FINNHUB_API_KEY;
   if (!token) throw new Error("Missing FINNHUB_API_KEY");
 
-  const response = await fetchWithTimeout(
+  const { response, text } = await fetchTextWithTimeout(
     `${FINNHUB_BASE_URL}/news?category=crypto`,
-    { headers: finnhubHeaders(token) }
+    { signal, headers: finnhubHeaders(token) }
   );
   if (!response.ok) {
     throw new HttpStatusError(`Finnhub crypto news request failed: ${response.status}`, response.status);
   }
-  const data = (await response.json()) as unknown;
+  const data = JSON.parse(text) as unknown;
   if (!Array.isArray(data)) return [];
 
   const symbol = baseAsset.trim().toUpperCase();
@@ -173,7 +177,8 @@ export async function getFinnhubCryptoNews(baseAsset: string): Promise<FinnhubNe
 }
 
 async function getFinnhubCompanyNewsOnce(
-  cleanSymbol: string
+  cleanSymbol: string,
+  signal?: AbortSignal
 ): Promise<FinnhubNewsItem[]> {
   const token = process.env.FINNHUB_API_KEY;
 
@@ -195,7 +200,8 @@ async function getFinnhubCompanyNewsOnce(
     `&from=${encodeURIComponent(fromDate)}` +
     `&to=${encodeURIComponent(toDate)}`;
 
-  const response = await fetchWithTimeout(url, {
+  const { response, text } = await fetchTextWithTimeout(url, {
+    signal,
     headers: finnhubHeaders(token),
   });
 
@@ -206,7 +212,7 @@ async function getFinnhubCompanyNewsOnce(
     );
   }
 
-  const data = (await response.json()) as unknown;
+  const data = JSON.parse(text) as unknown;
 
   if (!Array.isArray(data)) {
     return [];
@@ -225,17 +231,17 @@ async function getFinnhubCompanyNewsOnce(
   });
 }
 
-async function getYahooQuoteFallback(cleanSymbol: string): Promise<FinnhubQuote> {
+async function getYahooQuoteFallback(cleanSymbol: string, signal?: AbortSignal): Promise<FinnhubQuote> {
   const url =
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(cleanSymbol)}` +
     "?range=5d&interval=1d";
-  const response = await fetchWithTimeout(url, { headers: YAHOO_HEADERS });
+  const { response, text } = await fetchTextWithTimeout(url, { signal, headers: YAHOO_HEADERS });
 
   if (!response.ok) {
     throw new HttpStatusError(`Yahoo quote fallback failed: ${response.status}`, response.status);
   }
 
-  const data = (await response.json()) as {
+  const data = JSON.parse(text) as {
     chart?: {
       result?: Array<{
         meta?: {
@@ -291,14 +297,16 @@ async function getYahooQuoteFallback(cleanSymbol: string): Promise<FinnhubQuote>
 
 async function withRetry<T>(
   fn: () => Promise<T>,
-  options: { attempts: number; label: string }
+  options: { attempts: number; label: string; signal?: AbortSignal }
 ): Promise<T> {
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= options.attempts; attempt += 1) {
     try {
+      options.signal?.throwIfAborted();
       return await fn();
     } catch (error) {
+      options.signal?.throwIfAborted();
       lastError = error;
 
       if (attempt < options.attempts && isTransientMarketError(error)) {
@@ -307,7 +315,7 @@ async function withRetry<T>(
           `${options.label} failed on attempt ${attempt}; retrying in ${delayMs}ms:`,
           error
         );
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        await delay(delayMs, undefined, { signal: options.signal });
       } else {
         break;
       }
@@ -318,7 +326,8 @@ async function withRetry<T>(
 }
 
 export async function getTechnicalIndicators(
-  symbol: string
+  symbol: string,
+  signal?: AbortSignal
 ): Promise<TechnicalIndicators | null> {
   const cleanSymbol = symbol.trim().toUpperCase();
   const url =
@@ -326,13 +335,13 @@ export async function getTechnicalIndicators(
     "?range=3mo&interval=1d";
 
   try {
-    const response = await fetchWithTimeout(url, { headers: YAHOO_HEADERS });
+    const { response, text } = await fetchTextWithTimeout(url, { signal, headers: YAHOO_HEADERS });
 
     if (!response.ok) {
       return null;
     }
 
-    const data = (await response.json()) as {
+    const data = JSON.parse(text) as {
       chart?: {
         result?: Array<{
           indicators?: {
@@ -364,6 +373,7 @@ export async function getTechnicalIndicators(
       source: "yahoo-chart-api",
     };
   } catch {
+    signal?.throwIfAborted();
     return null;
   }
 }
@@ -377,7 +387,8 @@ export function getYahooRange(timeframe: Timeframe): string {
 
 export async function getYahooIntradayCandles(
   symbol: string,
-  timeframe: Timeframe
+  timeframe: Timeframe,
+  signal?: AbortSignal
 ): Promise<MarketCandle[]> {
   const cleanSymbol = symbol.trim().toUpperCase();
   const interval = getYahooInterval(timeframe);
@@ -386,7 +397,7 @@ export async function getYahooIntradayCandles(
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(cleanSymbol)}` +
     `?range=${range}&interval=${interval}`;
 
-  return fetchYahooChartCandles(url);
+  return fetchYahooChartCandles(url, signal);
 }
 
 export async function getYahooHistoricalCandles(
@@ -406,15 +417,15 @@ export async function getYahooHistoricalCandles(
   return fetchYahooChartCandles(url);
 }
 
-async function fetchYahooChartCandles(url: string): Promise<MarketCandle[]> {
+async function fetchYahooChartCandles(url: string, signal?: AbortSignal): Promise<MarketCandle[]> {
   try {
-    const response = await fetchWithTimeout(url, { headers: YAHOO_HEADERS });
+    const { response, text } = await fetchTextWithTimeout(url, { signal, headers: YAHOO_HEADERS });
 
     if (!response.ok) {
       return [];
     }
 
-    const data = (await response.json()) as {
+    const data = JSON.parse(text) as {
       chart?: {
         result?: Array<{
           timestamp?: number[];
@@ -466,6 +477,7 @@ async function fetchYahooChartCandles(url: string): Promise<MarketCandle[]> {
       })
       .filter((candle): candle is MarketCandle => candle !== null);
   } catch {
+    signal?.throwIfAborted();
     return [];
   }
 }

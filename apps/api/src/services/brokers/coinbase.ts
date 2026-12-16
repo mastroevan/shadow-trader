@@ -1,5 +1,5 @@
 import { createPrivateKey, randomBytes, randomUUID, sign as cryptoSign } from "node:crypto";
-import { fetchWithTimeout } from "../../utils/fetchWithTimeout";
+import { fetchTextWithTimeout } from "../../utils/fetchWithTimeout";
 import {
   BrokerRejectionError,
   isSimulatedOrderId,
@@ -277,7 +277,7 @@ export class CoinbaseBrokerConnector implements BrokerConnector {
 
     const requestUrl = `${this.baseUrl}/accounts`;
     try {
-      const res = await fetchWithTimeout(
+      const { response: res, text } = await fetchTextWithTimeout(
         requestUrl,
         { headers: this.getAuthHeaders("GET", requestUrl) },
         8000
@@ -287,7 +287,7 @@ export class CoinbaseBrokerConnector implements BrokerConnector {
         throw new Error(`Coinbase accounts error: ${res.status}`);
       }
 
-      const data = (await res.json()) as { accounts?: CoinbaseRawAccount[] };
+      const data = JSON.parse(text) as { accounts?: CoinbaseRawAccount[] };
       const accounts = Array.isArray(data.accounts) ? data.accounts : [];
       const usdAcct = accounts.find(
         (account) => account.currency === "USD" || account.currency === "USDC"
@@ -331,14 +331,14 @@ export class CoinbaseBrokerConnector implements BrokerConnector {
 
     const requestUrl = `${this.baseUrl}/accounts`;
     try {
-      const res = await fetchWithTimeout(
+      const { response: res, text } = await fetchTextWithTimeout(
         requestUrl,
         { headers: this.getAuthHeaders("GET", requestUrl) },
         8000
       );
 
       if (!res.ok) return [];
-      const data = (await res.json()) as { accounts?: CoinbaseRawAccount[] };
+      const data = JSON.parse(text) as { accounts?: CoinbaseRawAccount[] };
       const accounts = Array.isArray(data.accounts) ? data.accounts : [];
 
       return accounts
@@ -476,7 +476,7 @@ export class CoinbaseBrokerConnector implements BrokerConnector {
         };
       }
 
-      const res = await fetchWithTimeout(
+      const { response: res, text } = await fetchTextWithTimeout(
         requestUrl,
         {
           method: "POST",
@@ -487,7 +487,7 @@ export class CoinbaseBrokerConnector implements BrokerConnector {
       );
 
       if (!res.ok) {
-        const errText = (await res.text()).slice(0, 300);
+        const errText = text.slice(0, 300);
         if (res.status >= 400 && res.status < 500) {
           throw new BrokerRejectionError(
             `Coinbase order rejected (${res.status}): ${errText}`,
@@ -498,7 +498,7 @@ export class CoinbaseBrokerConnector implements BrokerConnector {
         throw new Error(`Coinbase order error (${res.status}): ${errText}`);
       }
 
-      const data = (await res.json()) as CoinbaseCreateOrderResponse;
+      const data = JSON.parse(text) as CoinbaseCreateOrderResponse;
       if (data.success === false || data.failure_response || data.error_response) {
         throw new BrokerRejectionError(
           `Coinbase order rejected: ${JSON.stringify(data.failure_response ?? data.error_response ?? data)}`,
@@ -712,7 +712,7 @@ export class CoinbaseBrokerConnector implements BrokerConnector {
     includeAttached: boolean
   ): Promise<BrokerOrderResponse | null> {
     const requestUrl = `${this.baseUrl}/orders/historical/${encodeURIComponent(orderId)}`;
-    const res = await fetchWithTimeout(
+    const { response: res, text } = await fetchTextWithTimeout(
       requestUrl,
       { headers: this.getAuthHeaders("GET", requestUrl) },
       8000
@@ -722,7 +722,7 @@ export class CoinbaseBrokerConnector implements BrokerConnector {
     if (!res.ok) {
       throw new Error(`Coinbase getOrder failed (${res.status}).`);
     }
-    const data = (await res.json()) as { order?: CoinbaseRawOrder } & CoinbaseRawOrder;
+    const data = JSON.parse(text) as { order?: CoinbaseRawOrder } & CoinbaseRawOrder;
     const order: CoinbaseRawOrder = data.order || data;
 
     let legs: BrokerChildOrder[] | undefined;
@@ -802,7 +802,7 @@ export class CoinbaseBrokerConnector implements BrokerConnector {
       }
 
       const requestUrl = `${this.baseUrl}/orders/historical/batch?${params.toString()}`;
-      const res = await fetchWithTimeout(
+      const { response: res, text } = await fetchTextWithTimeout(
         requestUrl,
         { headers: this.getAuthHeaders("GET", requestUrl) },
         8000
@@ -812,7 +812,7 @@ export class CoinbaseBrokerConnector implements BrokerConnector {
         throw new Error(`Coinbase historical batch lookup failed (${res.status}).`);
       }
 
-      const data = (await res.json()) as CoinbaseHistoricalBatchResponse;
+      const data = JSON.parse(text) as CoinbaseHistoricalBatchResponse;
       const orders = Array.isArray(data.orders) ? data.orders : [];
       const match = orders.find((item) => item.client_order_id === clientOrderId);
       if (match) {
@@ -852,7 +852,7 @@ export class CoinbaseBrokerConnector implements BrokerConnector {
 
     const requestUrl = `${this.baseUrl}/orders/batch_cancel`;
     try {
-      const res = await fetchWithTimeout(
+      const { response: res, text } = await fetchTextWithTimeout(
         requestUrl,
         {
           method: "POST",
@@ -862,7 +862,7 @@ export class CoinbaseBrokerConnector implements BrokerConnector {
         8000
       );
       if (!res.ok) return false;
-      const data = (await res.json()) as CoinbaseBatchCancelResponse;
+      const data = JSON.parse(text) as CoinbaseBatchCancelResponse;
       if (!Array.isArray(data.results) || data.results.length === 0) {
         return false;
       }

@@ -1,7 +1,7 @@
 import { asyncHandler } from "../middleware/asyncHandler";
 import { Router } from "express";
+import { safeInternalErrorMessage } from "../middleware/errorHandler";
 import {
-  closeBrokerTrade,
   executeBrokerTrade,
   getBrokerStatus,
   previewBrokerTrade,
@@ -9,7 +9,9 @@ import {
 } from "../services/brokers/brokerManager";
 import { BrokerRejectionError } from "../services/brokers/types";
 import { WatchlistConflictError } from "../services/watchlist";
-import { parseNullableNumber, parseTradeQuantity } from "../services/watchlistFields";
+import { parseTradeQuantity } from "../services/watchlistFields";
+import { executeBrokerBodySchema, formatZodError } from "../utils/validation";
+import { handleCloseTradeRequest } from "./tradeClose";
 
 const router = Router();
 
@@ -21,7 +23,7 @@ router.get("/brokers/status", asyncHandler(async (_req, res) => {
     console.error("Broker status check failed:", error);
     return res.status(500).json({
       error: "BROKER_STATUS_FAILED",
-      message: error instanceof Error ? error.message : "Failed to retrieve broker status",
+      message: safeInternalErrorMessage(error, "Failed to retrieve broker status."),
     });
   }
 }));
@@ -46,14 +48,19 @@ router.post("/watchlist/:id/broker-execute", asyncHandler(async (req, res) => {
     if (quantity === null) {
       return res.status(400).json({ error: "INVALID_QUANTITY", message: "Quantity must be a finite number." });
     }
-    if (["broker", "entryPrice", "stopLoss", "takeProfit", "side"].some(key => Object.prototype.hasOwnProperty.call(body, key))) {
+    if (["broker", "entryPrice", "stopLoss", "takeProfit", "side"].some((key) => Object.prototype.hasOwnProperty.call(body, key))) {
       return res.status(400).json({ message: "Order terms are set by the broker preview. Review the setup again." });
     }
+    const parsed = executeBrokerBodySchema.safeParse(body);
+    if (!parsed.success) {
+      return res.status(400).json(formatZodError(parsed.error));
+    }
+
     const result = await executeBrokerTrade(req.params.id, {
-      confirmationId: typeof body.confirmationId === "string" ? body.confirmationId : "",
-      executionMode: body.executionMode,
+      confirmationId: parsed.data.confirmationId ?? "",
+      executionMode: parsed.data.executionMode,
       quantity,
-      notes: typeof body.notes === "string" ? body.notes : undefined,
+      notes: parsed.data.notes,
     });
 
     if (!result) {
@@ -89,7 +96,7 @@ router.post("/watchlist/:id/broker-execute", asyncHandler(async (req, res) => {
     console.error("Broker trade execution failed:", error);
     return res.status(500).json({
       error: "BROKER_EXECUTION_FAILED",
-      message: error instanceof Error ? error.message : "Failed to execute broker trade",
+      message: safeInternalErrorMessage(error, "Failed to execute broker trade."),
     });
   }
 }));
@@ -120,36 +127,14 @@ router.post("/trade-list/:id/broker-sync", asyncHandler(async (req, res) => {
     console.error("Broker trade sync failed:", error);
     return res.status(500).json({
       error: "BROKER_SYNC_FAILED",
-      message: error instanceof Error ? error.message : "Failed to sync broker trade",
+      message: safeInternalErrorMessage(error, "Failed to sync broker trade."),
     });
   }
 }));
 
 router.post("/trade-list/:id/broker-close", asyncHandler(async (req, res) => {
   try {
-    const outcome = String(req.body.outcome ?? "");
-    if (outcome !== "Win" && outcome !== "Loss") {
-      return res.status(400).json({
-        error: "INVALID_OUTCOME",
-        message: "Outcome must be Win or Loss.",
-      });
-    }
-
-    const entry = await closeBrokerTrade(
-      req.params.id,
-      outcome,
-      { exitPrice: parseNullableNumber(req.body.exitPrice) }
-    );
-
-    if (!entry) {
-      return res.status(404).json({
-        error: "TRADE_NOT_FOUND",
-        message: "Trade not found.",
-      });
-    }
-
-    if (!("recordType" in entry)) return res.status(202).json({ entry, pending: true });
-    return res.json({ entry });
+    return await handleCloseTradeRequest(req, res);
   } catch (error) {
     if (error instanceof WatchlistConflictError) {
       return res.status(409).json({
@@ -166,7 +151,7 @@ router.post("/trade-list/:id/broker-close", asyncHandler(async (req, res) => {
     console.error("Broker close failed:", error);
     return res.status(500).json({
       error: "BROKER_CLOSE_FAILED",
-      message: error instanceof Error ? error.message : "Failed to close broker trade",
+      message: safeInternalErrorMessage(error, "Failed to close broker trade."),
     });
   }
 }));

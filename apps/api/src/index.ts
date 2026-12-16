@@ -1,82 +1,63 @@
-import './loadEnv';
-import express from 'express';
-import cors from 'cors';
-import setupsRouter from './routes/setups';
-import watchlistRouter from './routes/watchlist';
-import thesesRouter from './routes/theses';
-import observabilityRouter from './routes/observability';
-import automationRouter from './routes/automation';
-import brokersRouter from './routes/brokers';
-import { isDevResetAllowed, requireApiKey } from './middleware/apiKeyAuth';
-import { asyncHandler } from './middleware/asyncHandler';
-import { errorHandler } from './middleware/errorHandler';
-import { getDb } from './services/db';
-import { startAutomationScheduler } from './services/automationScheduler';
-import { startStartupScanner } from './services/startupScanner';
+import "./loadEnv";
+import { waitForActiveAutomation } from "./services/automation";
+import { createApp } from "./app";
+import { startAutomationScheduler, stopAutomationScheduler } from "./services/automationScheduler";
+import { disconnectDb } from "./services/db";
+import { closeAllMarketStreams } from "./services/marketStream";
+import { startStartupScanner, stopStartupScanner } from "./services/startupScanner";
 
-const app = express();
-app.use(cors({ origin: process.env.NEXT_PUBLIC_FRONTEND_URL || 'http://localhost:3000' }));
-app.use(express.json());
-
-app.get('/', (_, res) =>
-  res.json({
-    status: 'ok',
-    service: 'shadow-trader-api',
-    health: '/health',
-    apiBase: '/api',
-  }),
-);
-
-if (isDevResetAllowed()) {
-  app.post('/api/dev/reset-demo-data', requireApiKey, asyncHandler(async (_, res) => {
-    if (!isDevResetAllowed()) {
-      return res.status(404).json({
-        ok: false,
-        error: 'NOT_FOUND',
-        message: 'This endpoint is only available in development.',
-      });
-    }
-
-    try {
-      const prisma = await getDb();
-      const [tradeLifecycleEntries, thesisRecords] = await prisma.$transaction([
-        prisma.tradeLifecycleEntry.deleteMany({}),
-        prisma.thesisRecord.deleteMany({}),
-      ]);
-
-      res.json({
-        ok: true,
-        message: 'Development data reset successfully.',
-        deleted: {
-          tradeLifecycleEntries: tradeLifecycleEntries.count,
-          thesisRecords: thesisRecords.count,
-        },
-      });
-    } catch (error) {
-      console.error('Error resetting development data:', error);
-      res.status(500).json({
-        ok: false,
-        error: 'RESET_FAILED',
-        message: 'Failed to reset development data.',
-      });
-    }
-  }));
-}
-
-app.get('/.well-known/appspecific/com.chrome.devtools.json', (_, res) => res.sendStatus(204));
-app.get('/health', (_, res) => res.json({ status: 'ok', service: 'shadow-trader-api' }));
-app.use('/api', requireApiKey);
-app.use('/api', setupsRouter);
-app.use('/api', watchlistRouter);
-app.use('/api', thesesRouter);
-app.use('/api', observabilityRouter);
-app.use('/api', automationRouter);
-app.use('/api', brokersRouter);
-app.use(errorHandler);
-
+const app = createApp();
 const PORT = process.env.PORT || 3001;
-app.listen(PORT, () => {
+
+const server = app.listen(PORT, () => {
   console.log(`Shadow Trader API running on port ${PORT}`);
   startAutomationScheduler();
   startStartupScanner();
+});
+
+const SHUTDOWN_TIMEOUT_MS = (() => {
+  const configured = Number(process.env.SHUTDOWN_TIMEOUT_MS);
+  return Number.isFinite(configured) && configured >= 500 ? configured : 5_000;
+})();
+
+let shuttingDown = false;
+
+async function gracefulShutdown(signal: NodeJS.Signals) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`Received ${signal}; shutting down Shadow Trader API cleanly...`);
+
+  const background = Promise.all([stopAutomationScheduler(), stopStartupScanner()]);
+  closeAllMarketStreams();
+
+  const forceTimer = setTimeout(() => {
+    console.warn(`Graceful shutdown timed out after ${SHUTDOWN_TIMEOUT_MS}ms; forcing exit.`);
+    process.exit(1);
+  }, SHUTDOWN_TIMEOUT_MS);
+  // Keep the deadline referenced even if only an unresolved background promise remains.
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+    await Promise.all([background, waitForActiveAutomation()]);
+    await disconnectDb();
+    clearTimeout(forceTimer);
+    console.log("Shadow Trader API shutdown complete.");
+    process.exit(0);
+  } catch (error) {
+    clearTimeout(forceTimer);
+    console.error("Error during graceful shutdown:", error);
+    process.exit(1);
+  }
+}
+
+process.on("SIGTERM", () => {
+  void gracefulShutdown("SIGTERM");
+});
+process.on("SIGINT", () => {
+  void gracefulShutdown("SIGINT");
 });

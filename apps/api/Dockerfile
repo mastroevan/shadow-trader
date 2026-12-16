@@ -1,7 +1,7 @@
 FROM node:22-alpine AS deps
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci
+RUN --mount=type=cache,id=shadow-trader-npm,target=/root/.npm npm ci --prefer-offline
 
 FROM node:22-alpine AS build
 WORKDIR /app
@@ -15,9 +15,9 @@ FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package*.json ./
-RUN npm ci --omit=dev
+RUN --mount=type=cache,id=shadow-trader-npm,target=/root/.npm npm ci --prefer-offline --omit=dev
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/prisma ./prisma
 COPY --from=build /app/prisma.config.ts ./prisma.config.ts
 EXPOSE 3001
-CMD ["npm", "start"]
+CMD ["node", "dist/index.js"]

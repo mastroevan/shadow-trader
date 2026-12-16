@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { fetchWithTimeout } from "../../utils/fetchWithTimeout";
+import { fetchTextWithTimeout } from "../../utils/fetchWithTimeout";
 import {
   BrokerRejectionError,
   isSimulatedOrderId,
@@ -274,7 +274,7 @@ export class AlpacaBrokerConnector implements BrokerConnector {
     }
 
     try {
-      const res = await fetchWithTimeout(
+      const { response: res, text } = await fetchTextWithTimeout(
         `${this.baseUrl}/v2/account`,
         { headers: this.getHeaders() },
         8000
@@ -284,7 +284,7 @@ export class AlpacaBrokerConnector implements BrokerConnector {
         throw new Error(`Alpaca getAccount error: ${res.status}`);
       }
 
-      const data = (await res.json()) as AlpacaRawAccount;
+      const data = JSON.parse(text) as AlpacaRawAccount;
       return {
         broker: "ALPACA",
         accountId: data.id || data.account_number || "alpaca-acct",
@@ -321,7 +321,7 @@ export class AlpacaBrokerConnector implements BrokerConnector {
     }
 
     try {
-      const res = await fetchWithTimeout(
+      const { response: res, text } = await fetchTextWithTimeout(
         `${this.baseUrl}/v2/positions`,
         { headers: this.getHeaders() },
         8000
@@ -331,7 +331,7 @@ export class AlpacaBrokerConnector implements BrokerConnector {
         throw new Error(`Alpaca getPositions error: ${res.status}`);
       }
 
-      const data = (await res.json()) as AlpacaRawPosition[];
+      const data = JSON.parse(text) as AlpacaRawPosition[];
       return Array.isArray(data)
         ? data.map((pos) => ({
             symbol: pos.symbol || "",
@@ -429,7 +429,7 @@ export class AlpacaBrokerConnector implements BrokerConnector {
         };
       }
 
-      const res = await fetchWithTimeout(
+      const { response: res, text } = await fetchTextWithTimeout(
         `${this.baseUrl}/v2/orders`,
         {
           method: "POST",
@@ -440,7 +440,7 @@ export class AlpacaBrokerConnector implements BrokerConnector {
       );
 
       if (!res.ok) {
-        const errText = (await res.text()).slice(0, 300);
+        const errText = text.slice(0, 300);
         if (res.status >= 400 && res.status < 500) {
           throw new BrokerRejectionError(
             `Alpaca order rejected (${res.status}): ${errText}`,
@@ -451,7 +451,7 @@ export class AlpacaBrokerConnector implements BrokerConnector {
         throw new Error(`Alpaca order failed (${res.status}): ${errText}`);
       }
 
-      const data = (await res.json()) as AlpacaRawOrder;
+      const data = JSON.parse(text) as AlpacaRawOrder;
       if (!data.id) {
         throw new Error("Alpaca did not return an order ID.");
       }
@@ -532,7 +532,7 @@ export class AlpacaBrokerConnector implements BrokerConnector {
       time_in_force: "day",
     };
 
-    const res = await fetchWithTimeout(
+    const { response: res, text } = await fetchTextWithTimeout(
       `${this.baseUrl}/v2/orders`,
       {
         method: "POST",
@@ -543,7 +543,7 @@ export class AlpacaBrokerConnector implements BrokerConnector {
     );
 
     if (!res.ok) {
-      const errText = (await res.text()).slice(0, 300);
+      const errText = text.slice(0, 300);
       if (res.status >= 400 && res.status < 500) {
         throw new BrokerRejectionError(
           `Alpaca close order rejected (${res.status}): ${errText}`,
@@ -554,7 +554,7 @@ export class AlpacaBrokerConnector implements BrokerConnector {
       throw new Error(`Alpaca close order failed (${res.status}): ${errText}`);
     }
 
-    const data = (await res.json()) as AlpacaRawOrder;
+    const data = JSON.parse(text) as AlpacaRawOrder;
     if (!data.id) {
       throw new Error("Alpaca did not return an exit order ID.");
     }
@@ -594,7 +594,7 @@ export class AlpacaBrokerConnector implements BrokerConnector {
       );
     }
 
-    const res = await fetchWithTimeout(
+    const { response: res, text } = await fetchTextWithTimeout(
       `${this.baseUrl}/v2/orders/${encodeURIComponent(orderId)}?nested=true`,
       { headers: this.getHeaders() },
       8000
@@ -604,7 +604,7 @@ export class AlpacaBrokerConnector implements BrokerConnector {
     if (!res.ok) {
       throw new Error(`Alpaca getOrder failed (${res.status}).`);
     }
-    const data = (await res.json()) as AlpacaRawOrder;
+    const data = JSON.parse(text) as AlpacaRawOrder;
     return this.mapAlpacaOrderResponse(data, data.symbol || "EQUITY", "BUY", 0);
   }
 
@@ -619,7 +619,7 @@ export class AlpacaBrokerConnector implements BrokerConnector {
       );
     }
 
-    const res = await fetchWithTimeout(
+    const { response: res, text } = await fetchTextWithTimeout(
       `${this.baseUrl}/v2/orders:by_client_order_id?client_order_id=${encodeURIComponent(clientOrderId)}`,
       { headers: this.getHeaders() },
       8000
@@ -629,7 +629,7 @@ export class AlpacaBrokerConnector implements BrokerConnector {
     if (!res.ok) {
       throw new Error(`Alpaca order lookup failed (${res.status}).`);
     }
-    const data = (await res.json()) as AlpacaRawOrder;
+    const data = JSON.parse(text) as AlpacaRawOrder;
     if (!data.id) return null;
 
     // Alpaca's by_client_order_id endpoint does not guarantee nested bracket legs;
@@ -661,7 +661,7 @@ export class AlpacaBrokerConnector implements BrokerConnector {
     }
 
     try {
-      const res = await fetchWithTimeout(
+      const { response: res } = await fetchTextWithTimeout(
         `${this.baseUrl}/v2/orders/${encodeURIComponent(orderId)}`,
         {
           method: "DELETE",

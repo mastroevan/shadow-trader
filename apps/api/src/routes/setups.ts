@@ -1,6 +1,8 @@
 import { asyncHandler } from "../middleware/asyncHandler";
 import { Router } from "express";
+import { safeInternalErrorMessage } from "../middleware/errorHandler";
 import { getCandleSource, getMarketSnapshot, isValidMarketQuote } from "../services/marketSnapshot";
+import { startMarketSnapshotStream } from "../services/marketStream";
 import {
   analyzeSetup,
   compareSetups,
@@ -9,28 +11,42 @@ import {
 } from "../services/setupAnalysis";
 import { isValidTickerFormat, resolveInstrument } from "../utils/symbols";
 import { BacktestValidationError, runBacktest } from "../services/backtesting";
+import {
+  analyzeSetupBodySchema,
+  backtestRunBodySchema,
+  compareSetupsBodySchema,
+  formatZodError,
+  marketSnapshotBodySchema,
+} from "../utils/validation";
 
 const router = Router();
 
 router.post("/market/snapshot", asyncHandler(async (req, res) => {
   try {
-    const originalInput = String(req.body.symbol ?? "").trim();
-
-    if (!originalInput) {
+    const body = req.body ?? {};
+    const rawSymbol = String(body.symbol ?? "").trim();
+    if (!rawSymbol) {
       return res.status(400).json({
         error: "MISSING_SYMBOL",
         message: "Please enter a symbol.",
       });
     }
 
-    if (!isValidTickerFormat(originalInput)) {
-      return res.status(400).json({ error: "INVALID_SYMBOL", message: "Invalid ticker format." });
+    const parsed = marketSnapshotBodySchema.safeParse(body);
+    if (!parsed.success) {
+      const symbolIssue = parsed.error.issues.find((i) => i.path[0] === "symbol");
+      if (symbolIssue) {
+        return res.status(400).json({ error: "INVALID_SYMBOL", message: symbolIssue.message });
+      }
+      return res.status(400).json(formatZodError(parsed.error));
     }
+
+    const originalInput = parsed.data.symbol;
     const instrument = resolveInstrument({
       symbol: originalInput,
-      assetClass: req.body.assetClass,
-      exchange: req.body.exchange,
-      timeframe: req.body.timeframe,
+      assetClass: parsed.data.assetClass,
+      exchange: parsed.data.exchange,
+      timeframe: parsed.data.timeframe,
     });
     const snapshot = await getMarketSnapshot(instrument);
 
@@ -63,10 +79,7 @@ router.post("/market/snapshot", asyncHandler(async (req, res) => {
 
     return res.status(500).json({
       error: "MARKET_SNAPSHOT_FAILED",
-      message:
-        error instanceof Error
-          ? error.message
-          : "Unknown market snapshot route error",
+      message: safeInternalErrorMessage(error, "Market snapshot request failed."),
     });
   }
 }));
@@ -84,14 +97,6 @@ router.get("/market/stream", asyncHandler(async (req, res) => {
   if (!isValidTickerFormat(originalInput)) {
     return res.status(400).json({ error: "INVALID_SYMBOL", message: "Invalid ticker format." });
   }
-  // Configure SSE response headers
-  res.writeHead(200, {
-    "Content-Type": "text/event-stream",
-    "Cache-Control": "no-cache, no-transform",
-    "Connection": "keep-alive",
-    "X-Accel-Buffering": "no",
-  });
-  res.flushHeaders?.();
 
   const instrument = resolveInstrument({
     symbol: originalInput,
@@ -100,60 +105,17 @@ router.get("/market/stream", asyncHandler(async (req, res) => {
     timeframe: typeof req.query.timeframe === "string" ? req.query.timeframe : undefined,
   });
 
-  const sendEvent = (event: string, data: unknown) => {
-    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-  };
-
-  sendEvent("connected", {
-    status: "connected",
-    symbol: originalInput,
-    timestamp: new Date().toISOString(),
-  });
-
-  let isClosed = false;
-
-  const pushSnapshot = async () => {
-    if (isClosed) return;
-    try {
-      const snapshot = await getMarketSnapshot(instrument);
-      if (isValidMarketQuote(snapshot.quote)) {
-        sendEvent("snapshot", {
-          quote: snapshot.quote,
-          candles: snapshot.candles,
-          technicals: snapshot.technicals,
-          meta: {
-            symbol: instrument.displaySymbol || instrument.symbol,
-            instrument,
-            originalInput,
-            refreshedAt: new Date().toISOString(),
-            quoteSource: snapshot.quote.source,
-            candleSource: getCandleSource(instrument),
-            candleCount: snapshot.candles.length,
-          },
-        });
-      }
-    } catch (err) {
-      sendEvent("error", {
-        message: err instanceof Error ? err.message : "Failed to fetch market snapshot",
-      });
-    }
-  };
-
-  await pushSnapshot();
-
   const intervalMs = Math.max(5000, Math.min(60000, Number(req.query.intervalMs) || 10000));
-  const updateInterval = setInterval(pushSnapshot, intervalMs);
 
-  const heartbeatInterval = setInterval(() => {
-    if (!isClosed) {
-      res.write(": heartbeat\n\n");
-    }
-  }, 15000);
-
-  req.on("close", () => {
-    isClosed = true;
-    clearInterval(updateInterval);
-    clearInterval(heartbeatInterval);
+  await startMarketSnapshotStream({
+    req,
+    res,
+    originalInput,
+    instrument,
+    intervalMs,
+    fetchSnapshot: getMarketSnapshot,
+    isValidQuote: isValidMarketQuote,
+    getCandleSource,
   });
 }));
 
@@ -165,20 +127,34 @@ router.get("/agent/models", asyncHandler(async (_req, res) => {
     console.error("Agent models route failed:", error);
     return res.status(500).json({
       error: "AGENT_MODELS_FAILED",
-      message: error instanceof Error ? error.message : "Failed to fetch model registry",
+      message: safeInternalErrorMessage(error, "Failed to fetch model registry."),
     });
   }
 }));
 
 router.post("/setups/analyze", asyncHandler(async (req, res) => {
   try {
+    const body = req.body ?? {};
+    const rawSymbol = String(body.symbol ?? "").trim();
+    if (!rawSymbol) {
+      return res.status(400).json({
+        error: "MISSING_SYMBOL",
+        message: "Please enter a symbol to analyze.",
+      });
+    }
+
+    const parsed = analyzeSetupBodySchema.safeParse(body);
+    if (!parsed.success) {
+      return res.status(400).json(formatZodError(parsed.error));
+    }
+
     const analysis = await analyzeSetup({
-      symbol: String(req.body.symbol ?? ""),
-      assetClass: req.body.assetClass,
-      exchange: req.body.exchange,
-      timeframe: req.body.timeframe,
-      provider: typeof req.body.provider === "string" ? req.body.provider : undefined,
-      model: typeof req.body.model === "string" ? req.body.model : undefined,
+      symbol: parsed.data.symbol,
+      assetClass: parsed.data.assetClass,
+      exchange: parsed.data.exchange,
+      timeframe: parsed.data.timeframe,
+      provider: parsed.data.provider,
+      model: parsed.data.model,
     });
 
     return res.json(analysis);
@@ -191,30 +167,33 @@ router.post("/setups/analyze", asyncHandler(async (req, res) => {
 
     return res.status(500).json({
       error: "SETUP_ANALYZE_FAILED",
-      message:
-        error instanceof Error
-          ? error.message
-          : "Unknown setup analyze route error",
+      message: safeInternalErrorMessage(error, "Setup analysis failed."),
     });
   }
 }));
 
 router.post("/setups/compare", asyncHandler(async (req, res) => {
   try {
-    const symbol = String(req.body.symbol ?? "").trim();
-    if (!symbol) {
+    const body = req.body ?? {};
+    const rawSymbol = String(body.symbol ?? "").trim();
+    if (!rawSymbol) {
       return res.status(400).json({
         error: "MISSING_SYMBOL",
         message: "Please enter a symbol for model comparison.",
       });
     }
 
+    const parsed = compareSetupsBodySchema.safeParse(body);
+    if (!parsed.success) {
+      return res.status(400).json(formatZodError(parsed.error));
+    }
+
     const result = await compareSetups({
-      symbol,
-      targets: Array.isArray(req.body.targets) ? req.body.targets : undefined,
-      assetClass: req.body.assetClass,
-      exchange: req.body.exchange,
-      timeframe: req.body.timeframe,
+      symbol: parsed.data.symbol,
+      targets: parsed.data.targets,
+      assetClass: parsed.data.assetClass,
+      exchange: parsed.data.exchange,
+      timeframe: parsed.data.timeframe,
     });
 
     return res.json(result);
@@ -226,33 +205,39 @@ router.post("/setups/compare", asyncHandler(async (req, res) => {
     console.error("Setup compare route failed:", error);
     return res.status(500).json({
       error: "SETUP_COMPARE_FAILED",
-      message: error instanceof Error ? error.message : "Failed to compare setup models",
+      message: safeInternalErrorMessage(error, "Failed to compare setup models."),
     });
   }
 }));
 
 router.post("/backtest/run", asyncHandler(async (req, res) => {
   try {
-    const symbol = String(req.body.symbol ?? "").trim();
-    if (!symbol) {
+    const body = req.body ?? {};
+    const rawSymbol = String(body.symbol ?? "").trim();
+    if (!rawSymbol) {
       return res.status(400).json({
         error: "MISSING_SYMBOL",
         message: "Please enter a symbol for the backtest.",
       });
     }
 
+    const parsed = backtestRunBodySchema.safeParse(body);
+    if (!parsed.success) {
+      return res.status(400).json(formatZodError(parsed.error));
+    }
+
     const result = await runBacktest({
-      symbol,
-      assetClass: typeof req.body.assetClass === "string" ? req.body.assetClass : undefined,
-      strategy: req.body.strategy,
-      lookbackDays: req.body.lookbackDays,
-      timeframe: req.body.timeframe,
-      initialCapital: req.body.initialCapital,
-      riskPerTradePercent: req.body.riskPerTradePercent,
-      minRiskReward: req.body.minRiskReward,
-      feePercent: req.body.feePercent,
-      slippagePercent: req.body.slippagePercent,
-      allowSynthetic: req.body.allowSynthetic === true,
+      symbol: parsed.data.symbol,
+      assetClass: parsed.data.assetClass,
+      strategy: parsed.data.strategy,
+      lookbackDays: parsed.data.lookbackDays,
+      timeframe: parsed.data.timeframe,
+      initialCapital: parsed.data.initialCapital,
+      riskPerTradePercent: parsed.data.riskPerTradePercent,
+      minRiskReward: parsed.data.minRiskReward,
+      feePercent: parsed.data.feePercent,
+      slippagePercent: parsed.data.slippagePercent,
+      allowSynthetic: parsed.data.allowSynthetic === true,
     });
 
     return res.json(result);
@@ -264,7 +249,7 @@ router.post("/backtest/run", asyncHandler(async (req, res) => {
     console.error("Backtest route failed:", error);
     return res.status(500).json({
       error: "BACKTEST_FAILED",
-      message: error instanceof Error ? error.message : "Unknown backtest error",
+      message: safeInternalErrorMessage(error, "Backtest execution failed."),
     });
   }
 }));

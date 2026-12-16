@@ -20,6 +20,7 @@ import { API_BASE_URL } from '../constants';
 import { AssetClass, BacktestResult, BacktestStrategy } from '../types';
 import { apiFetch, apiHeaders, parseJsonSafe, UnauthorizedError } from '../utils/api';
 import { formatCurrency } from '../utils/formatters';
+import { Modal } from './ui/Modal';
 
 export function BacktestModal({
   symbol,
@@ -126,8 +127,13 @@ function BacktestModalContent({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-      <div className="relative max-h-[92vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950">
+    <Modal
+      open
+      onClose={onClose}
+      ariaLabelledBy="backtest-modal-title"
+      panelClassName="w-full max-w-5xl"
+    >
+      <div className="relative max-h-[92vh] w-full overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-6 text-zinc-950 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-zinc-200 pb-4 dark:border-zinc-800">
           <div className="flex items-center gap-3">
@@ -135,9 +141,9 @@ function BacktestModalContent({
               <BarChart2 className="h-6 w-6" />
             </div>
             <div>
-              <h3 className="text-xl font-bold text-zinc-900 dark:text-zinc-50">
+              <h1 id="backtest-modal-title" className="text-xl font-bold text-zinc-900 dark:text-zinc-50">
                 Historical Replay & Strategy Backtesting
-              </h3>
+              </h1>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
                 Simulate thesis and strategy win/loss distribution on historical candle bars
               </p>
@@ -147,6 +153,7 @@ function BacktestModalContent({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close backtest modal"
             className="rounded-lg p-2 text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-900 dark:hover:text-zinc-200"
           >
             <X className="h-5 w-5" />
@@ -157,10 +164,11 @@ function BacktestModalContent({
         <div className="mt-5 grid gap-4 rounded-xl border border-zinc-200 bg-zinc-50/50 p-4 dark:border-zinc-800 dark:bg-zinc-900/30 sm:grid-cols-2 lg:grid-cols-5">
           {/* Symbol */}
           <div>
-            <label className="block text-xs font-bold uppercase text-zinc-500 dark:text-zinc-400">
+            <label htmlFor="backtest-symbol-input" className="block text-xs font-bold uppercase text-zinc-500 dark:text-zinc-400">
               Ticker Symbol
             </label>
             <input
+              id="backtest-symbol-input"
               type="text"
               value={selectedSymbol}
               onChange={(e) => setSelectedSymbol(e.target.value.toUpperCase())}
@@ -170,10 +178,11 @@ function BacktestModalContent({
 
           {/* Strategy */}
           <div>
-            <label className="block text-xs font-bold uppercase text-zinc-500 dark:text-zinc-400">
+            <label htmlFor="backtest-strategy-select" className="block text-xs font-bold uppercase text-zinc-500 dark:text-zinc-400">
               Strategy Model
             </label>
             <select
+              id="backtest-strategy-select"
               value={strategy}
               onChange={(e) => setStrategy(e.target.value as BacktestStrategy)}
               className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm font-semibold text-zinc-900 shadow-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
@@ -474,6 +483,6 @@ function BacktestModalContent({
           </div>
         )}
       </div>
-    </div>
+    </Modal>
   );
 }

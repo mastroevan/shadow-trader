@@ -1,3 +1,4 @@
+import { fetchStatusWithTimeout, RequestTimeoutError } from "../utils/fetchWithTimeout";
 import { getFinnhubQuote } from "./finnhub";
 import {
   calculatePaperTradeProfit,
@@ -70,6 +71,11 @@ const NOTIFICATION_TIMEOUT_MS = 5_000;
 const NOTIFICATION_MAX_ATTEMPTS = 2;
 
 let activeAutomationRun: Promise<AutomationRunResult> | null = null;
+
+// A manually triggered run can outlive its HTTP client.
+export async function waitForActiveAutomation(): Promise<void> {
+  if (activeAutomationRun) await Promise.allSettled([activeAutomationRun]);
+}
 
 export function runTriggerAutomation(): Promise<AutomationRunResult> {
   if (activeAutomationRun) {
@@ -320,20 +326,6 @@ export type TriggerNotificationResult = {
   errors: string[];
 };
 
-async function fetchWithTimeout(
-  url: string,
-  init: RequestInit,
-  timeoutMs = NOTIFICATION_TIMEOUT_MS
-): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 async function deliverWithRetry(
   channel: "discord" | "twilio",
   url: string,
@@ -346,7 +338,7 @@ async function deliverWithRetry(
 
   for (let attempt = 1; attempt <= NOTIFICATION_MAX_ATTEMPTS; attempt++) {
     try {
-      const response = await fetchWithTimeout(url, init, timeoutMs);
+      const response = await fetchStatusWithTimeout(url, init, timeoutMs);
       if (response.ok) {
         return { ok: true, attempts: attempt };
       }
@@ -357,7 +349,7 @@ async function deliverWithRetry(
       }
     } catch (error) {
       lastError =
-        error instanceof Error && error.name === "AbortError"
+        error instanceof RequestTimeoutError || (error instanceof Error && error.name === "AbortError")
           ? `${channel} timed out after ${timeoutMs}ms`
           : error instanceof Error
             ? `${channel} error: ${error.message}`

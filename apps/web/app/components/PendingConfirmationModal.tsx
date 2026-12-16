@@ -3,6 +3,7 @@ import { SavedWatchlistEntry } from '../types';
 import { formatCurrency, formatNumber, parseFirstPriceLevel } from '../utils/formatters';
 import { isShortDirection } from '../utils/tradeLogic';
 import { MiniStat } from './ui/MiniStat';
+import { Modal } from './ui/Modal';
 
 export function PendingConfirmationModal({
   entry,
@@ -25,12 +26,18 @@ export function PendingConfirmationModal({
   const isShort = isShortDirection(entry.direction);
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-zinc-950/70 px-4 py-8 backdrop-blur-sm">
-      <div className="w-full max-w-lg rounded-lg border border-zinc-200 bg-white p-6 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
+    <Modal
+      open={Boolean(entry)}
+      onClose={onClose}
+      preventDismiss={updating}
+      ariaLabelledBy="pending-confirm-modal-title"
+      panelClassName="w-full max-w-lg"
+    >
+      <div className="w-full max-h-[90vh] overflow-y-auto rounded-lg border border-zinc-200 bg-white p-6 text-zinc-950 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-50">
         <div className="flex items-start justify-between gap-4">
           <div>
             <p className="text-sm font-bold uppercase text-amber-600 dark:text-amber-300">Triggered Review</p>
-            <h3 className="mt-1 text-2xl font-bold">Trade setup triggered: {entry.symbol}</h3>
+            <h1 id="pending-confirm-modal-title" className="mt-1 text-2xl font-bold">Trade setup triggered: {entry.symbol}</h1>
             <span
               className={`mt-3 inline-flex rounded-full px-3 py-1 text-xs font-bold ${
                 entry.gateStatus === 'APPROVED'
@@ -44,7 +51,8 @@ export function PendingConfirmationModal({
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-300 text-zinc-600 transition hover:border-zinc-500 hover:text-zinc-950 dark:border-zinc-700 dark:text-zinc-300 dark:hover:text-white"
+            disabled={updating}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-300 text-zinc-600 transition hover:border-zinc-500 hover:text-zinc-950 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:text-white"
             aria-label="Close confirmation"
           >
             x
@@ -100,6 +108,6 @@ export function PendingConfirmationModal({
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

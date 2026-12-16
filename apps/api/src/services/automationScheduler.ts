@@ -1,5 +1,6 @@
 import { runTriggerAutomation } from "./automation";
 
+let activeRun: Promise<void> | null = null;
 let automationTimer: NodeJS.Timeout | null = null;
 
 export function startAutomationScheduler() {
@@ -10,10 +11,22 @@ export function startAutomationScheduler() {
   const intervalMs = getAutomationIntervalMs();
 
   automationTimer = setInterval(() => {
-    void runScheduledAutomation();
+    if (activeRun) return;
+    activeRun = runScheduledAutomation().finally(() => {
+      activeRun = null;
+    });
   }, intervalMs);
+  automationTimer.unref?.();
 
   console.log(`Trigger automation enabled; running every ${intervalMs}ms.`);
+}
+
+export function stopAutomationScheduler() {
+  if (automationTimer) {
+    clearInterval(automationTimer);
+    automationTimer = null;
+  }
+  return activeRun ?? Promise.resolve();
 }
 
 async function runScheduledAutomation() {

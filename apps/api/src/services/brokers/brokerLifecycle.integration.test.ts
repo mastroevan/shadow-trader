@@ -1814,7 +1814,8 @@ test("unconfirmed broker exit and entry fill prices never substitute user exitPr
   const paperId = randomUUID();
   try {
     await seedWatchlist(paperId);
-    await openPaperTradeEntry(paperId, { quantity: 5, entryPrice: 100 });
+    const opened = await openPaperTradeEntry(paperId, { quantity: 5, entryPrice: 100 });
+    assert.ok(opened && !("rejected" in opened), "Expected paper trade approval");
     const paperLedger = await closeTradeEntry(paperId, "Win", { exitPrice: 110 });
     assert.ok(paperLedger);
     assert.equal(paperLedger.recordType, "Closed Trade");
@@ -2528,6 +2529,11 @@ function createDeferred<T>() {
     resolve = res;
     reject = rej;
   });
+  // Fail promptly if a previous assertion or a rejected order prevents a rendezvous.
+  const timer = setTimeout(() => reject(new Error("Broker test rendezvous timed out")), 10_000);
+  timer.unref();
+  const clear = () => clearTimeout(timer);
+  void promise.then(clear, clear);
   return { promise, resolve, reject };
 }
 

@@ -1,6 +1,8 @@
 import { asyncHandler } from "../middleware/asyncHandler";
 import { Router } from "express";
-import { fetchWithTimeout } from "../utils/fetchWithTimeout";
+import { safeInternalErrorMessage } from "../middleware/errorHandler";
+import { fetchJsonWithTimeout } from "../utils/fetchWithTimeout";
+import { getMalformedPayloadStats } from "../utils/safePayload";
 
 const router = Router();
 const AGENT_HEALTH_URL =
@@ -15,12 +17,12 @@ router.get("/observability/health", asyncHandler(async (_req, res) => {
   let agentReachable = false;
 
   try {
-    const response = await fetchWithTimeout(AGENT_HEALTH_URL, undefined, 5000);
+    const { response, data } = await fetchJsonWithTimeout(AGENT_HEALTH_URL, undefined, 5000);
     agentReachable = response.ok;
-    agent = await response.json();
+    agent = data;
   } catch (error) {
     agent = {
-      error: error instanceof Error ? error.message : "Unknown agent health error",
+      error: safeInternalErrorMessage(error, "Agent health check failed."),
     };
   }
 
@@ -37,6 +39,9 @@ router.get("/observability/health", asyncHandler(async (_req, res) => {
       reachable: agentReachable,
       health: agent,
       healthUrl: AGENT_HEALTH_URL,
+    },
+    storage: {
+      malformedPayloadCount: getMalformedPayloadStats().count,
     },
   });
 }));

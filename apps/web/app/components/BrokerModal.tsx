@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { X, ShieldCheck, Landmark, Coins, CheckCircle2, RefreshCw, AlertTriangle } from 'lucide-react';
 import { BrokerAccount, BrokerStatusResult } from '../types';
 import { formatCurrency } from '../utils/formatters';
+import { Modal } from './ui/Modal';
 
 type BrokerModalProps = {
   isOpen: boolean;
@@ -86,8 +87,13 @@ export function BrokerModal({
   const coinbase = brokerStatus?.coinbase;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="relative flex max-h-[90vh] w-full max-w-3xl flex-col rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-950">
+    <Modal
+      open={isOpen}
+      onClose={onClose}
+      ariaLabelledBy="broker-modal-title"
+      panelClassName="w-full max-w-3xl"
+    >
+      <div className="relative flex max-h-[90vh] w-full flex-col rounded-2xl border border-zinc-200 bg-white text-zinc-950 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
           <div className="flex items-center gap-3">
@@ -95,9 +101,9 @@ export function BrokerModal({
               <ShieldCheck className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">
+              <h1 id="broker-modal-title" className="text-lg font-bold text-zinc-900 dark:text-zinc-100">
                 Broker Integrations & Execution Connectors
-              </h2>
+              </h1>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
                 Paper trading and authenticated routing via Alpaca and Coinbase Advanced Trade
               </p>
@@ -233,6 +239,6 @@ export function BrokerModal({
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

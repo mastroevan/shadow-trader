@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { tradeRiskConfig } from "./tradeRiskConfig";
 import { getCandleSource, getMarketSnapshot, isValidMarketQuote } from "./marketSnapshot";
 import { createThesisRecord } from "./theses";
-import { fetchWithTimeout } from "../utils/fetchWithTimeout";
+import { fetchJsonWithTimeout, fetchTextWithTimeout, RequestTimeoutError } from "../utils/fetchWithTimeout";
 import { generateSignals } from "../utils/signals";
 import { getAliasSuggestion, isValidTickerFormat, resolveInstrument } from "../utils/symbols";
+import { agentThesisResponseSchema } from "../utils/validation";
 import type {
   Instrument,
   MarketNewsItem,
@@ -311,7 +312,7 @@ async function getAgentThesis(input: AgentThesisInput): Promise<{
   };
 }> {
   try {
-    const agentResponse = await fetchWithTimeout(
+    const { response: agentResponse, text: rawBody } = await fetchTextWithTimeout(
       AGENT_URL,
       {
         method: "POST",
@@ -325,14 +326,28 @@ async function getAgentThesis(input: AgentThesisInput): Promise<{
     );
 
     if (!agentResponse.ok) {
-      const errorText = await agentResponse.text();
-
       throw new Error(
-        `The agent service failed to analyze the symbol. Status ${agentResponse.status}: ${errorText}`
+        `The agent service failed to analyze the symbol. Status ${agentResponse.status}: ${rawBody}`
       );
     }
 
-    const thesis = (await agentResponse.json()) as Record<string, unknown> & {
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(rawBody);
+    } catch {
+      throw new Error("Agent returned non-JSON thesis payload.");
+    }
+
+    const validated = agentThesisResponseSchema.safeParse(parsedJson);
+    if (!validated.success) {
+      const summary = validated.error.issues
+        .slice(0, 3)
+        .map((issue) => `${issue.path.join(".") || "root"}: ${issue.message}`)
+        .join("; ");
+      throw new Error(`Invalid thesis payload from agent: ${summary}`);
+    }
+
+    const thesis = validated.data as Record<string, unknown> & {
       traceId?: string;
     };
 
@@ -363,25 +378,56 @@ function getSafeAgentTimeout() {
     : 95000;
 }
 
-function describeAgentFailure(error: unknown) {
-  const message = error instanceof Error ? error.message : String(error);
-  const lowerMessage = message.toLowerCase();
+export function describeAgentFailure(error: unknown) {
+  const errObj = error instanceof Error ? error : null;
+  const cause = errObj && "cause" in errObj ? (errObj as Error & { cause?: unknown }).cause : undefined;
+  const causeCode =
+    cause && typeof cause === "object" && "code" in cause
+      ? String((cause as { code?: unknown }).code ?? "")
+      : errObj && "code" in errObj
+        ? String((errObj as Error & { code?: unknown }).code ?? "")
+        : "";
+  const message = errObj ? errObj.message : String(error);
+  const combined = `${message} ${cause instanceof Error ? cause.message : ""} ${causeCode}`.toLowerCase();
 
-  if (lowerMessage.includes("timed out") || lowerMessage.includes("timeout")) {
+  if (
+    error instanceof RequestTimeoutError ||
+    errObj?.name === "TimeoutError" ||
+    errObj?.name === "AbortError" ||
+    causeCode === "ETIMEDOUT" ||
+    causeCode === "UND_ERR_HEADERS_TIMEOUT" ||
+    causeCode === "UND_ERR_BODY_TIMEOUT" ||
+    combined.includes("timed out") ||
+    combined.includes("timeout")
+  ) {
     return {
       reason: "TIMEOUT",
       message,
     };
   }
 
-  if (lowerMessage.includes("econnrefused") || lowerMessage.includes("failed to fetch")) {
+  if (
+    ["ECONNREFUSED", "ENOTFOUND", "EHOSTUNREACH", "ECONNRESET", "UND_ERR_CONNECT_TIMEOUT"].includes(
+      causeCode
+    ) ||
+    combined.includes("econnrefused") ||
+    combined.includes("enotfound") ||
+    combined.includes("econnreset") ||
+    combined.includes("fetch failed") ||
+    combined.includes("failed to fetch")
+  ) {
     return {
       reason: "AGENT_UNREACHABLE",
       message,
     };
   }
 
-  if (lowerMessage.includes("api key") || lowerMessage.includes("credential")) {
+  if (
+    combined.includes("api key") ||
+    combined.includes("credential") ||
+    combined.includes("status 401") ||
+    combined.includes("status 403")
+  ) {
     return {
       reason: "AGENT_CONFIG",
       message,
@@ -389,10 +435,12 @@ function describeAgentFailure(error: unknown) {
   }
 
   if (
-    lowerMessage.includes("resource_exhausted") ||
-    lowerMessage.includes("quota") ||
-    lowerMessage.includes("prepayment credits") ||
-    lowerMessage.includes("billing")
+    combined.includes("resource_exhausted") ||
+    combined.includes("quota") ||
+    combined.includes("prepayment credits") ||
+    combined.includes("billing") ||
+    combined.includes("status 402") ||
+    combined.includes("status 429")
   ) {
     return {
       reason: "AGENT_QUOTA",
@@ -400,7 +448,11 @@ function describeAgentFailure(error: unknown) {
     };
   }
 
-  if (lowerMessage.includes("non-json") || lowerMessage.includes("invalid thesis payload")) {
+  if (
+    combined.includes("non-json") ||
+    combined.includes("invalid thesis payload") ||
+    combined.includes("invalid json")
+  ) {
     return {
       reason: "INVALID_AGENT_RESPONSE",
       message,
@@ -536,9 +588,9 @@ export function getThesisNumber(thesis: unknown, key: string): number | null {
 export async function getAgentModelRegistry() {
   const modelsUrl = AGENT_URL.replace(/\/analyze\/?$/, "/models");
   try {
-    const res = await fetchWithTimeout(modelsUrl, { headers: agentHeaders() }, 5000);
-    if (res.ok) {
-      return await res.json();
+    const { response: res, data } = await fetchJsonWithTimeout(modelsUrl, { headers: agentHeaders() }, 5000);
+    if (res.ok && data) {
+      return data;
     }
   } catch {
     // Fallback to static registry if agent service is down or in standalone mode
@@ -672,8 +724,9 @@ export async function compareSetups(input: {
   const compareUrl = AGENT_URL.replace(/\/analyze\/?$/, "/analyze/compare");
 
   let res: Response;
+  let rawCompareText: string;
   try {
-    res = await fetchWithTimeout(
+    const fetched = await fetchTextWithTimeout(
       compareUrl,
       {
         method: "POST",
@@ -685,6 +738,8 @@ export async function compareSetups(input: {
       },
       getSafeAgentTimeout()
     );
+    res = fetched.response;
+    rawCompareText = fetched.text;
   } catch (err) {
     throw new SetupAnalysisError(502, {
       error: "AGENT_COMPARE_UNREACHABLE",
@@ -696,13 +751,27 @@ export async function compareSetups(input: {
     });
   }
 
+  let parsedBody: Record<string, unknown> = {};
+  try {
+    parsedBody = rawCompareText.trim()
+      ? (JSON.parse(rawCompareText) as Record<string, unknown>)
+      : {};
+  } catch {
+    if (res.ok) {
+      throw new SetupAnalysisError(502, {
+        error: "INVALID_AGENT_COMPARE_RESPONSE",
+        message: "AI agent returned non-JSON comparison output.",
+        symbol,
+      });
+    }
+  }
+
   if (!res.ok) {
-    const errBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     const detail =
-      typeof errBody.detail === "string"
-        ? errBody.detail
-        : typeof errBody.message === "string"
-          ? errBody.message
+      typeof parsedBody.detail === "string"
+        ? parsedBody.detail
+        : typeof parsedBody.message === "string"
+          ? parsedBody.message
           : `Agent comparison failed with status ${res.status}.`;
     throw new SetupAnalysisError(res.status >= 400 && res.status < 500 ? res.status : 502, {
       error: "AGENT_COMPARE_FAILED",
@@ -711,7 +780,7 @@ export async function compareSetups(input: {
     });
   }
 
-  const data = (await res.json()) as {
+  const data = parsedBody as {
     symbol?: string;
     consensus?: ModelConsensus;
     comparisons?: ModelComparisonItem[];

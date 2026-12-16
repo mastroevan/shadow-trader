@@ -1,4 +1,3 @@
-import { isValidTickerFormat } from "../utils/symbols";
 import { asyncHandler } from "../middleware/asyncHandler";
 import { Router, type ErrorRequestHandler } from "express";
 import {
@@ -16,15 +15,20 @@ import {
   upsertWatchlistEntry,
   WatchlistConflictError,
 } from "../services/watchlist";
-import { closeBrokerTrade } from "../services/brokers/brokerManager";
 import { BrokerRejectionError } from "../services/brokers/types";
 import {
   normalizeTimeHorizon,
   normalizeWatchlistStatus,
-  parseNullableNumber,
   parseTradeQuantity,
   isWatchlistStatus,
 } from "../services/watchlistFields";
+import {
+  createWatchlistBodySchema,
+  formatZodError,
+  openPaperTradeBodySchema,
+  updatePaperTradeBodySchema,
+} from "../utils/validation";
+import { handleCloseTradeRequest } from "./tradeClose";
 
 const router = Router();
 
@@ -47,66 +51,58 @@ router.get("/trust-ledger", asyncHandler(async (_req, res) => {
 }));
 
 router.post("/watchlist", asyncHandler(async (req, res) => {
-  const symbol = String(req.body.symbol ?? "").trim().toUpperCase();
+  const body = req.body ?? {};
+  const rawSymbol = String(body.symbol ?? "").trim().toUpperCase();
 
-  if (!symbol) {
+  if (!rawSymbol) {
     return res.status(400).json({
       error: "MISSING_SYMBOL",
       message: "A symbol is required to add a watchlist entry.",
     });
   }
 
-  if (!isValidTickerFormat(symbol)) {
-    return res.status(400).json({ error: "INVALID_SYMBOL", message: "Invalid ticker format." });
+  const parsed = createWatchlistBodySchema.safeParse({
+    ...body,
+    symbol: rawSymbol,
+  });
+  if (!parsed.success) {
+    const symbolIssue = parsed.error.issues.find((i) => i.path[0] === "symbol");
+    if (symbolIssue) {
+      return res.status(400).json({ error: "INVALID_SYMBOL", message: symbolIssue.message });
+    }
+    return res.status(400).json(formatZodError(parsed.error));
   }
+
+  const data = parsed.data;
   const { entry, created } = await upsertWatchlistEntry({
-    symbol,
-    direction: typeof req.body.direction === "string" ? req.body.direction : "NEUTRAL",
-    suggestedAction: String(req.body.suggestedAction ?? "WATCH"),
-    confidenceScore:
-      typeof req.body.confidenceScore === "number"
-        ? req.body.confidenceScore
-        : null,
-    startPrice: parseNullableNumber(req.body.startPrice),
-    entryPrice: parseNullableNumber(req.body.entryPrice),
-    thesis: String(req.body.thesis ?? ""),
-    entryTrigger: String(req.body.entryTrigger ?? "Watch for signal confirmation."),
-    invalidation: String(req.body.invalidation ?? "Reassess if the original thesis breaks."),
-    entryZone:
-      typeof req.body.entryZone === "string" ? req.body.entryZone : undefined,
-    stopLossTrigger:
-      typeof req.body.stopLossTrigger === "string"
-        ? req.body.stopLossTrigger
-        : undefined,
-    takeProfitTrigger:
-      typeof req.body.takeProfitTrigger === "string"
-        ? req.body.takeProfitTrigger
-        : undefined,
-    watchConditions: Array.isArray(req.body.watchConditions)
-      ? req.body.watchConditions.map(String).slice(0, 5)
-      : [],
-    riskExplanation:
-      typeof req.body.riskExplanation === "string"
-        ? req.body.riskExplanation
-        : undefined,
-    news: Array.isArray(req.body.news)
-      ? req.body.news.slice(0, 5).map((item: { headline?: unknown; source?: unknown; url?: unknown }) => ({
-          headline: typeof item.headline === "string" ? item.headline : undefined,
-          source: typeof item.source === "string" ? item.source : undefined,
-          url: typeof item.url === "string" ? item.url : undefined,
-        }))
-      : [],
-    traceId:
-      typeof req.body.traceId === "string" ? req.body.traceId : undefined,
-    volumeConfirmation:
-      typeof req.body.volumeConfirmation === "boolean" ? req.body.volumeConfirmation : null,
-    volumeRatio: parseNullableNumber(req.body.volumeRatio),
-    trendStrength: parseNullableNumber(req.body.trendStrength),
-    marketCondition:
-      typeof req.body.marketCondition === "string" ? req.body.marketCondition : undefined,
-    triggerType:
-      typeof req.body.triggerType === "string" ? req.body.triggerType : undefined,
-    timeHorizon: normalizeTimeHorizon(req.body.timeHorizon),
+    symbol: data.symbol.toUpperCase(),
+    direction: data.direction ?? "NEUTRAL",
+    suggestedAction: data.suggestedAction ?? "WATCH",
+    confidenceScore: data.confidenceScore ?? null,
+    startPrice: data.startPrice ?? null,
+    entryPrice: data.entryPrice ?? null,
+    stopLoss: data.stopLoss ?? undefined,
+    takeProfit: data.takeProfit ?? undefined,
+    thesis: data.thesis ?? "",
+    entryTrigger: data.entryTrigger ?? "Watch for signal confirmation.",
+    invalidation: data.invalidation ?? "Reassess if the original thesis breaks.",
+    entryZone: data.entryZone,
+    stopLossTrigger: data.stopLossTrigger,
+    takeProfitTrigger: data.takeProfitTrigger,
+    watchConditions: (data.watchConditions ?? []).slice(0, 5),
+    riskExplanation: data.riskExplanation,
+    news: (data.news ?? []).slice(0, 5).map((item) => ({
+      headline: item.headline,
+      source: item.source,
+      url: item.url || undefined,
+    })),
+    traceId: data.traceId,
+    volumeConfirmation: data.volumeConfirmation ?? null,
+    volumeRatio: data.volumeRatio ?? null,
+    trendStrength: data.trendStrength ?? null,
+    marketCondition: data.marketCondition,
+    triggerType: data.triggerType,
+    timeHorizon: normalizeTimeHorizon(data.timeHorizon),
     status: "Watching",
   });
 
@@ -147,18 +143,23 @@ router.patch("/watchlist/:id/status", asyncHandler(async (req, res) => {
 }));
 
 router.post("/watchlist/:id/paper-trade", asyncHandler(async (req, res) => {
-  const quantity = parseTradeQuantity(req.body.quantity);
+  const body = req.body ?? {};
+  const quantity = parseTradeQuantity(body.quantity);
   if (quantity === null) {
     return res.status(400).json({ error: "INVALID_QUANTITY", message: "Quantity must be a finite number." });
   }
+  const parsed = openPaperTradeBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return res.status(400).json(formatZodError(parsed.error));
+  }
   const move = await openPaperTradeEntry(req.params.id, {
-    entryPrice: parseNullableNumber(req.body.entryPrice),
+    entryPrice: parsed.data.entryPrice ?? null,
     quantity,
-    stopLoss: parseNullableNumber(req.body.stopLoss),
-    takeProfit: parseNullableNumber(req.body.takeProfit),
-    fees: parseNullableNumber(req.body.fees),
-    slippage: parseNullableNumber(req.body.slippage),
-    notes: typeof req.body.notes === "string" ? req.body.notes : undefined,
+    stopLoss: parsed.data.stopLoss ?? null,
+    takeProfit: parsed.data.takeProfit ?? null,
+    fees: parsed.data.fees ?? null,
+    slippage: parsed.data.slippage ?? null,
+    notes: parsed.data.notes,
   });
 
   if (move && "rejected" in move) {
@@ -206,11 +207,16 @@ router.post("/watchlist/:id/skip-confirmation", asyncHandler(async (req, res) =>
 }));
 
 router.patch("/paper-trades/:id", asyncHandler(async (req, res) => {
+  const parsed = updatePaperTradeBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return res.status(400).json(formatZodError(parsed.error));
+  }
+
   const entry = await updatePaperTradeEntry(req.params.id, {
-    currentPrice: parseNullableNumber(req.body.currentPrice),
-    stopLoss: parseNullableNumber(req.body.stopLoss),
-    takeProfit: parseNullableNumber(req.body.takeProfit),
-    notes: typeof req.body.notes === "string" ? req.body.notes : undefined,
+    currentPrice: parsed.data.currentPrice,
+    stopLoss: parsed.data.stopLoss,
+    takeProfit: parsed.data.takeProfit,
+    notes: parsed.data.notes,
   });
 
   if (!entry) {
@@ -223,31 +229,7 @@ router.patch("/paper-trades/:id", asyncHandler(async (req, res) => {
   return res.json({ entry });
 }));
 
-router.patch("/trade-list/:id/close", asyncHandler(async (req, res) => {
-  const outcome = String(req.body.outcome ?? "");
-
-  if (outcome !== "Win" && outcome !== "Loss") {
-    return res.status(400).json({
-      error: "INVALID_TRADE_OUTCOME",
-      message: "Outcome must be Win or Loss.",
-    });
-  }
-
-  const entry = await closeBrokerTrade(req.params.id, outcome, {
-    exitPrice: parseNullableNumber(req.body.exitPrice),
-    notes: typeof req.body.notes === "string" ? req.body.notes : undefined,
-  });
-
-  if (!entry) {
-    return res.status(404).json({
-      error: "TRADE_ENTRY_NOT_FOUND",
-      message: "No trade entry was found for that id.",
-    });
-  }
-
-  if (!("recordType" in entry)) return res.status(202).json({ entry, pending: true });
-  return res.json({ entry });
-}));
+router.patch("/trade-list/:id/close", asyncHandler(handleCloseTradeRequest));
 
 router.delete("/watchlist/:id", asyncHandler(async (req, res) => {
   const deleted = await deleteWatchlistEntry(req.params.id);

@@ -24,7 +24,10 @@ export type StartupScanResult = {
   }>;
 };
 
+let activeScan: Promise<void> | null = null;
+let scanController: AbortController | null = null;
 let startupScanStarted = false;
+let startupScanTimer: NodeJS.Timeout | null = null;
 
 const DEFAULT_STOCK_TICKERS = ["NVDA", "AAPL", "MSFT", "TSLA", "META"];
 const DEFAULT_CRYPTO_TICKERS = ["BTC/USD", "ETH/USD", "SOL/USD"];
@@ -42,8 +45,10 @@ export function startStartupScanner() {
     return;
   }
 
-  setTimeout(() => {
-    void runStartupScan().then((result) => {
+  startupScanTimer = setTimeout(() => {
+    startupScanTimer = null;
+    scanController = new AbortController();
+    activeScan = runStartupScan(scanController.signal).then((result) => {
       console.log("Startup ticker scan completed", {
         scanned: result.scanned,
         added: result.added,
@@ -52,27 +57,43 @@ export function startStartupScanner() {
       });
     }).catch((error) => {
       console.warn("Startup ticker scan failed:", error);
+    }).finally(() => {
+      activeScan = null;
+      scanController = null;
     });
   }, getStartupScanDelayMs());
+  startupScanTimer.unref?.();
 
   console.log(
     `Startup ticker scan enabled; scanning ${candidates.length} symbols at confidence >= ${formatPercent(getConfidenceThreshold())}.`
   );
 }
 
-export async function runStartupScan(): Promise<StartupScanResult> {
+export function stopStartupScanner() {
+  if (startupScanTimer) {
+    clearTimeout(startupScanTimer);
+    startupScanTimer = null;
+  }
+  // Finish the current analysis and any write it needs, then skip queued symbols.
+  scanController?.abort();
+  return activeScan ?? Promise.resolve();
+}
+
+export async function runStartupScan(signal?: AbortSignal): Promise<StartupScanResult> {
   const candidates = getStartupScanCandidates();
   const threshold = getConfidenceThreshold();
   const result: StartupScanResult = {
     ranAt: new Date().toISOString(),
     threshold,
-    scanned: candidates.length,
+    scanned: 0,
     added: 0,
     skipped: [],
     errors: [],
   };
 
   for (const candidate of candidates) {
+    if (signal?.aborted) break;
+    result.scanned += 1;
     try {
       const analysis = await analyzeSetup({
         symbol: candidate.symbol,

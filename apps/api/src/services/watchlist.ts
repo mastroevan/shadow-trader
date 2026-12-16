@@ -21,6 +21,9 @@ import {
   type TradeGateEvaluation,
 } from "./tradeGatekeeper";
 import { parseFirstPriceLevel } from "../utils/priceLevels";
+import { safeParseJsonPayload } from "../utils/safePayload";
+import { getCanonicalSymbolVariants } from "../utils/symbols";
+import { tradeRiskConfig } from "./tradeRiskConfig";
 
 export { parseFirstPriceLevel };
 
@@ -228,7 +231,14 @@ export async function listWatchlistEntries(): Promise<WatchlistEntry[]> {
     },
   });
 
-  return dedupeActiveWatchlist(rows.map(watchlistRowEntry));
+  const entries: WatchlistEntry[] = [];
+  for (const row of rows) {
+    const parsed = safeParseJsonPayload<WatchlistEntry>("TradeLifecycleEntry", row.id, row.payloadJson, "WATCHLIST");
+    if (!parsed) continue;
+    entries.push({ ...normalizeStoredEntry(parsed), updatedAt: row.updatedAt.toISOString() });
+  }
+
+  return dedupeActiveWatchlist(entries);
 }
 
 export async function getWatchlistEntry(id: string): Promise<WatchlistEntry | null> {
@@ -237,12 +247,13 @@ export async function getWatchlistEntry(id: string): Promise<WatchlistEntry | nu
 
   if (!row || row.kind !== KIND_WATCHLIST) return null;
 
-  return watchlistRowEntry(row);
+  const parsed = safeParseJsonPayload<WatchlistEntry>("TradeLifecycleEntry", id, row.payloadJson, "WATCHLIST");
+  return parsed ? { ...normalizeStoredEntry(parsed), updatedAt: row.updatedAt.toISOString() } : null;
 }
 
 // Rollbacks restore the old payload, but advance the database version.
-export function watchlistRowEntry(row: { payloadJson: string; updatedAt: Date }): WatchlistEntry {
-  return { ...normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson)), updatedAt: row.updatedAt.toISOString() };
+export function watchlistRowEntry(row: { id: string; payloadJson: string; updatedAt: Date }): WatchlistEntry {
+  return { ...normalizeStoredEntry(requirePayload<WatchlistEntry>(row, "WATCHLIST")), updatedAt: row.updatedAt.toISOString() };
 }
 
 export async function listTradeEntries(): Promise<TradeEntry[]> {
@@ -257,10 +268,17 @@ export async function listTradeEntries(): Promise<TradeEntry[]> {
     },
   });
 
-  return rows.map((row) => ({
-    ...normalizeTradeEntry(parsePayload<TradeEntry>(row.payloadJson)),
-    brokerClosing: row.status === "Closing",
-  }));
+  const entries: TradeEntry[] = [];
+  for (const row of rows) {
+    const parsed = safeParseJsonPayload<TradeEntry>("TradeLifecycleEntry", row.id, row.payloadJson, "PAPER_TRADE");
+    if (!parsed) continue;
+    entries.push({
+      ...normalizeTradeEntry(parsed),
+      brokerClosing: row.status === "Closing",
+    });
+  }
+
+  return entries;
 }
 
 export async function listLedgerEntries(): Promise<LedgerEntry[]> {
@@ -274,7 +292,52 @@ export async function listLedgerEntries(): Promise<LedgerEntry[]> {
     },
   });
 
-  return rows.map((row) => normalizeLedgerEntry(parsePayload<LedgerEntry>(row.payloadJson)));
+  const entries: LedgerEntry[] = [];
+  for (const row of rows) {
+    const parsed = safeParseJsonPayload<LedgerEntry>("TradeLifecycleEntry", row.id, row.payloadJson, "LEDGER");
+    if (!parsed) continue;
+    entries.push(normalizeLedgerEntry(parsed));
+  }
+
+  return entries;
+}
+
+export async function listRecentClosedTradesForSymbol(
+  symbol: string,
+  now = new Date()
+): Promise<ClosedTradeForCooldown[]> {
+  const cooldownMs = tradeRiskConfig.cooldownHoursAfterLoss * 60 * 60 * 1000;
+  if (!Number.isFinite(cooldownMs) || cooldownMs <= 0) {
+    return [];
+  }
+
+  const variants = getCanonicalSymbolVariants(symbol);
+  if (variants.length === 0) {
+    return [];
+  }
+
+  // Add a small clock-skew buffer so boundary timestamps are evaluated in JS.
+  const cutoff = new Date(now.getTime() - cooldownMs - 5 * 60_000);
+  const db = await getDb();
+  const rows = await db.tradeLifecycleEntry.findMany({
+    where: {
+      kind: KIND_LEDGER,
+      symbol: { in: variants, mode: "insensitive" },
+      updatedAt: { gte: cutoff },
+    },
+    orderBy: {
+      updatedAt: "desc",
+    },
+  });
+
+  const entries: ClosedTradeForCooldown[] = [];
+  for (const row of rows) {
+    const parsed = safeParseJsonPayload<LedgerEntry>("TradeLifecycleEntry", row.id, row.payloadJson, "LEDGER");
+    if (!parsed) continue;
+    entries.push(normalizeLedgerEntry(parsed));
+  }
+
+  return entries;
 }
 
 export async function upsertWatchlistEntry(
@@ -298,7 +361,7 @@ export async function upsertWatchlistEntry(
       },
       orderBy: { updatedAt: "desc" },
     }),
-    listLedgerEntries(),
+    listRecentClosedTradesForSymbol(normalizedSymbol),
   ]);
 
   if (executing) {
@@ -308,7 +371,7 @@ export async function upsertWatchlistEntry(
   }
 
   const created = !existing;
-  const existingEntry = existing ? normalizeStoredEntry(parsePayload<WatchlistEntry>(existing.payloadJson)) : null;
+  const existingEntry = existing ? normalizeStoredEntry(requirePayload<WatchlistEntry>(existing, "WATCHLIST")) : null;
 
   const parsedEntry = parseFirstPriceLevel(input.entryZone) ?? parseFirstPriceLevel(input.entryTrigger);
   const entryPrice = input.entryPrice ?? parsedEntry ?? input.startPrice ?? null;
@@ -537,9 +600,9 @@ export async function moveWatchlistEntry(
     );
   }
 
-  let previousEntry = normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson));
+  let previousEntry = normalizeStoredEntry(requirePayload<WatchlistEntry>(row, "WATCHLIST"));
   if (status === "Triggered") {
-    const ledgerEntries = await listLedgerEntries();
+    const ledgerEntries = await listRecentClosedTradesForSymbol(previousEntry.symbol);
     const validated = validatePaperTradeTransition(previousEntry, {}, ledgerEntries);
     if ("rejected" in validated) {
       return validated;
@@ -643,8 +706,8 @@ export async function openPaperTradeEntry(
     );
   }
 
-  const storedEntry = normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson));
-  const ledgerEntries = await listLedgerEntries();
+  const storedEntry = normalizeStoredEntry(requirePayload<WatchlistEntry>(row, "WATCHLIST"));
+  const ledgerEntries = await listRecentClosedTradesForSymbol(storedEntry.symbol);
   const validated = validatePaperTradeTransition(storedEntry, input, ledgerEntries);
   if ("rejected" in validated) {
     return validated;
@@ -682,10 +745,7 @@ export async function markWatchlistEntryPendingConfirmation(
   }
 ): Promise<WatchlistEntry | null> {
   const db = await getDb();
-  const [row, ledgerEntries] = await Promise.all([
-    db.tradeLifecycleEntry.findUnique({ where: { id } }),
-    listLedgerEntries(),
-  ]);
+  const row = await db.tradeLifecycleEntry.findUnique({ where: { id } });
 
   if (!row || row.kind !== KIND_WATCHLIST) return null;
   if (row.status === "Executing") {
@@ -698,7 +758,8 @@ export async function markWatchlistEntryPendingConfirmation(
     throw new WatchlistConflictError("Watchlist setup changed while fetching the quote. Skipping stale trigger.");
   }
 
-  const current = normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson));
+  const current = normalizeStoredEntry(requirePayload<WatchlistEntry>(row, "WATCHLIST"));
+  const ledgerEntries = await listRecentClosedTradesForSymbol(current.symbol);
   const entryPrice = input.triggerPrice;
   const stopLoss = current.stopLoss ?? parseFirstPriceLevel(current.stopLossTrigger);
   const takeProfit = current.takeProfit ?? parseFirstPriceLevel(current.takeProfitTrigger);
@@ -757,10 +818,7 @@ export async function evaluateWatchlistRiskGate(
   id: string
 ): Promise<{ entry: WatchlistEntry; evaluation: TradeGateEvaluation } | null> {
   const db = await getDb();
-  const [row, ledgerEntries] = await Promise.all([
-    db.tradeLifecycleEntry.findUnique({ where: { id } }),
-    listLedgerEntries(),
-  ]);
+  const row = await db.tradeLifecycleEntry.findUnique({ where: { id } });
 
   if (!row || row.kind !== KIND_WATCHLIST) return null;
   if (row.status === "Executing") {
@@ -769,7 +827,8 @@ export async function evaluateWatchlistRiskGate(
     );
   }
 
-  const current = normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson));
+  const current = normalizeStoredEntry(requirePayload<WatchlistEntry>(row, "WATCHLIST"));
+  const ledgerEntries = await listRecentClosedTradesForSymbol(current.symbol);
   const entryPrice =
     current.entryPrice ??
     current.startPrice ??
@@ -839,7 +898,7 @@ export async function skipPendingWatchlistConfirmation(id: string): Promise<Watc
   }
   if (row.status !== "Triggered Review" && row.status !== "Pending Confirmation") return null;
 
-  const current = normalizeStoredEntry(parsePayload<WatchlistEntry>(row.payloadJson));
+  const current = normalizeStoredEntry(requirePayload<WatchlistEntry>(row, "WATCHLIST"));
   const now = new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1)).toISOString();
   const nextEntry: WatchlistEntry = {
     ...current,
@@ -892,7 +951,7 @@ export async function updatePaperTradeEntry(
 
   if (!row || row.kind !== KIND_PAPER_TRADE || row.status === "Closing") return null;
 
-  const current = normalizeTradeEntry(parsePayload<TradeEntry>(row.payloadJson));
+  const current = normalizeTradeEntry(requirePayload<TradeEntry>(row, "PAPER_TRADE"));
   const nextPrice = input.currentPrice ?? current.currentPrice ?? current.entryPrice;
   const nextStopLoss = input.stopLoss !== undefined ? input.stopLoss : current.stopLoss;
   const nextTakeProfit = input.takeProfit !== undefined ? input.takeProfit : current.takeProfit;
@@ -934,7 +993,7 @@ export async function closeTradeEntry(
 
   if (!row || row.kind !== KIND_PAPER_TRADE) return null;
 
-  const trade = normalizeTradeEntry(parsePayload<TradeEntry>(row.payloadJson));
+  const trade = normalizeTradeEntry(requirePayload<TradeEntry>(row, "PAPER_TRADE"));
   const isBrokerBacked = Boolean(trade.brokerOrderId || trade.brokerProvider);
   if (isBrokerBacked) {
     if (trade.brokerReconciliationRequired) {
@@ -1056,7 +1115,7 @@ export async function cancelUnfilledBrokerOrder(id: string): Promise<LedgerEntry
   const db = await getDb();
   const row = await db.tradeLifecycleEntry.findUnique({ where: { id } });
   if (!row || row.kind !== KIND_PAPER_TRADE) return null;
-  const trade = normalizeTradeEntry(parsePayload<TradeEntry>(row.payloadJson));
+  const trade = normalizeTradeEntry(requirePayload<TradeEntry>(row, "PAPER_TRADE"));
   const isCanceledUnfilled = trade.brokerStatus === "CANCELED" && (trade.brokerFilledQty ?? 0) === 0;
   const isRejectedUnfilled = trade.brokerStatus === "REJECTED" && (trade.brokerFilledQty ?? 0) === 0;
   if (!isCanceledUnfilled && !isRejectedUnfilled) {
@@ -1275,8 +1334,16 @@ function lifecycleRowUpdate(kind: string, entry: WatchlistEntry | TradeEntry | L
   };
 }
 
-function parsePayload<T>(payloadJson: string): T {
-  return JSON.parse(payloadJson) as T;
+// Listings can skip a corrupt row. Mutations must stop before changing it.
+export function requirePayload<T extends WatchlistEntry>(
+  row: { id: string; payloadJson: string },
+  kind: "WATCHLIST" | "PAPER_TRADE" | "LEDGER"
+): T {
+  const entry = safeParseJsonPayload<T>("TradeLifecycleEntry", row.id, row.payloadJson, kind);
+  if (!entry) {
+    throw new WatchlistConflictError("Stored trade data requires review.", "INVALID_STORED_TRADE");
+  }
+  return entry;
 }
 
 function normalizeNumber(value: unknown): number | null {

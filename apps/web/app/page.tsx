@@ -445,7 +445,11 @@ export default function Home() {
                 </button>
               </div>
 
+              <label htmlFor="desk-ticker-input" className="sr-only">
+                Ticker symbol
+              </label>
               <input
+                id="desk-ticker-input"
                 type="text"
                 value={symbol}
                 onChange={(event) => setSymbol(event.target.value.toUpperCase())}

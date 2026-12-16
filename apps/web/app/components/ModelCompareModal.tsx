@@ -20,6 +20,7 @@ import {
 } from '../types';
 import { API_BASE_URL } from '../constants';
 import { apiFetch, apiHeaders, parseJsonSafe } from '../utils/api';
+import { Modal } from './ui/Modal';
 
 type ModelCompareModalProps = {
   isOpen: boolean;
@@ -207,8 +208,13 @@ function ModelCompareModalContent({
   const validComparisonsCount = result?.consensus.modelsCompared ?? 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="relative flex max-h-[90vh] w-full max-w-6xl flex-col rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-950">
+    <Modal
+      open
+      onClose={onClose}
+      ariaLabelledBy="model-compare-modal-title"
+      panelClassName="w-full max-w-6xl"
+    >
+      <div className="relative flex max-h-[90vh] w-full flex-col rounded-2xl border border-zinc-200 bg-white text-zinc-950 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
           <div className="flex items-center gap-3">
@@ -216,10 +222,10 @@ function ModelCompareModalContent({
               <Sparkles className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">
+              <h1 id="model-compare-modal-title" className="text-lg font-bold text-zinc-900 dark:text-zinc-100">
                 Multi-Model Thesis Comparison:{' '}
                 <span className="text-emerald-600 dark:text-emerald-400">{symbol}</span>
-              </h2>
+              </h1>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
                 Compare trading theses, setups, and risk factors in parallel across configured AI providers
               </p>
@@ -588,6 +594,6 @@ function ModelCompareModalContent({
           )}
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

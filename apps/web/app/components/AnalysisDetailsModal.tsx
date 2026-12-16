@@ -18,9 +18,11 @@ import {
   getTradingStyle,
   getWatchlistDecision,
 } from '../utils/tradeLogic';
+import { getSafeExternalUrl } from '../utils/formatters';
 import { PlanBlock } from './ui/Blocks';
 import { FactorList } from './ui/FactorList';
 import { MiniStat } from './ui/MiniStat';
+import { Modal } from './ui/Modal';
 import { Panel } from './ui/Panel';
 import { QuoteCard } from './ui/QuoteCard';
 import { SignalRow } from './ui/SignalRow';
@@ -62,16 +64,20 @@ export function AnalysisDetailsModal({
   onAddToWatchlist: () => void;
   onClose: () => void;
 }) {
-  if (!open) return null;
   const decision = getWatchlistDecision(confidencePct, savedEntry);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4">
-      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-zinc-200 bg-[#f6f7f9] shadow-2xl dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50">
+    <Modal
+      open={open}
+      onClose={onClose}
+      ariaLabelledBy="analysis-details-modal-title"
+      panelClassName="w-full max-w-5xl"
+    >
+      <div className="flex max-h-[92vh] w-full flex-col overflow-hidden rounded-lg border border-zinc-200 bg-[#f6f7f9] shadow-2xl dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50">
         <div className="flex flex-col gap-4 border-b border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900 md:flex-row md:items-start md:justify-between">
           <div>
             <p className="text-sm font-bold uppercase text-emerald-700 dark:text-emerald-400">Analysis Details</p>
-            <h2 className="mt-1 text-3xl font-bold">{symbol}</h2>
+            <h1 id="analysis-details-modal-title" className="mt-1 text-3xl font-bold">{symbol}</h1>
           </div>
 
           <button
@@ -125,20 +131,35 @@ export function AnalysisDetailsModal({
               <Panel title="News Headlines" icon={<Newspaper className="h-5 w-5" />}>
                 <div className="space-y-3">
                   {news.length > 0 ? (
-                    news.map((item, index) => (
-                      <a
-                        key={`${item.headline}-${index}`}
-                        href={item.url || undefined}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="block rounded-lg border border-zinc-200 bg-zinc-50 p-4 transition hover:border-emerald-300 hover:bg-white dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-emerald-600 dark:hover:bg-zinc-900"
-                      >
-                        <p className="text-sm font-bold leading-5 text-zinc-950 dark:text-zinc-50">{item.headline}</p>
-                        <p className="mt-2 text-xs font-semibold uppercase text-zinc-500 dark:text-zinc-400">
-                          {item.source || 'Unknown source'}
-                        </p>
-                      </a>
-                    ))
+                    news.map((item, index) => {
+                      const safeUrl = getSafeExternalUrl(item.url);
+                      const cardContent = (
+                        <>
+                          <p className="text-sm font-bold leading-5 text-zinc-950 dark:text-zinc-50">{item.headline}</p>
+                          <p className="mt-2 text-xs font-semibold uppercase text-zinc-500 dark:text-zinc-400">
+                            {item.source || 'Unknown source'}
+                          </p>
+                        </>
+                      );
+                      return safeUrl ? (
+                        <a
+                          key={`${item.headline}-${index}`}
+                          href={safeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="block rounded-lg border border-zinc-200 bg-zinc-50 p-4 transition hover:border-emerald-300 hover:bg-white dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-emerald-600 dark:hover:bg-zinc-900"
+                        >
+                          {cardContent}
+                        </a>
+                      ) : (
+                        <div
+                          key={`${item.headline}-${index}`}
+                          className="block rounded-lg border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950"
+                        >
+                          {cardContent}
+                        </div>
+                      );
+                    })
                   ) : (
                     <p className="text-sm text-zinc-500 dark:text-zinc-400">No recent headlines returned.</p>
                   )}
@@ -215,6 +236,6 @@ export function AnalysisDetailsModal({
           />
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

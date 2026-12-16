@@ -7,6 +7,7 @@ import { API_BASE_URL } from '../constants';
 import { apiFetch, parseJsonSafe } from '../utils/api';
 import { formatNumber } from '../utils/formatters';
 import { MiniStat } from './ui/MiniStat';
+import { Modal } from './ui/Modal';
 
 type Actions = {
   submitting: boolean;
@@ -41,12 +42,23 @@ function PreviewLoader({ id, ...actions }: Actions & { id: string }) {
 
   if (preview) return <BrokerExecuteConfirmModalContent preview={preview} {...actions} />;
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-zinc-950/70 p-4">
-      <div role="dialog" aria-label="Order preview" className="max-w-md rounded-xl bg-white p-6 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+    <Modal
+      open
+      onClose={actions.onClose}
+      ariaLabel="Order preview"
+      panelClassName="w-full max-w-md"
+    >
+      <div className="rounded-xl border border-zinc-200 bg-white p-6 text-zinc-900 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100">
         <p role="status">{error || 'Checking order details and risk limits…'}</p>
-        <button className="mt-4 font-bold underline" onClick={actions.onClose}>Close</button>
+        <button
+          type="button"
+          className="mt-4 inline-flex min-h-9 items-center rounded-lg border border-zinc-300 px-3 text-xs font-bold underline dark:border-zinc-700"
+          onClick={actions.onClose}
+        >
+          Close
+        </button>
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -70,8 +82,14 @@ export function BrokerExecuteConfirmModalContent({
   }
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Confirm broker order" className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/70 p-4 backdrop-blur-sm">
-      <div className="w-full max-h-[90vh] max-w-lg overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950">
+    <Modal
+      open
+      onClose={onClose}
+      preventDismiss={submitting}
+      ariaLabelledBy="broker-confirm-modal-title"
+      panelClassName="w-full max-w-lg"
+    >
+      <div className="w-full max-h-[90vh] overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-6 text-zinc-950 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50">
         <div className="flex items-start justify-between gap-4 border-b border-zinc-200 pb-4 dark:border-zinc-800">
           <div className="flex items-center gap-3">
             <div
@@ -91,9 +109,9 @@ export function BrokerExecuteConfirmModalContent({
               <p className="text-xs font-bold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
                 Confirm Broker Order
               </p>
-              <h3 className="mt-0.5 text-xl font-bold text-zinc-950 dark:text-zinc-50">
+              <h1 id="broker-confirm-modal-title" className="mt-0.5 text-xl font-bold text-zinc-950 dark:text-zinc-50">
                 {preview.symbol} · {sideLabel}
-              </h3>
+              </h1>
             </div>
           </div>
           <button
@@ -185,6 +203,6 @@ export function BrokerExecuteConfirmModalContent({
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

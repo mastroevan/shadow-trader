@@ -29,8 +29,9 @@ import {
   cancelUnfilledBrokerOrder,
   closeTradeEntry,
   watchlistRowEntry,
+  requirePayload,
   KIND_PAPER_TRADE,
-  listLedgerEntries,
+  listRecentClosedTradesForSymbol,
   WatchlistConflictError,
   withPaperTradeProfit,
   type LedgerEntry,
@@ -1284,7 +1285,9 @@ async function evaluateBrokerSetup(previousEntry: WatchlistEntry, options: Execu
     takeProfit,
     direction: previousEntry.direction,
     symbol: previousEntry.symbol,
-    closedTrades: process.env.DATABASE_URL ? await listLedgerEntries() : [],
+    closedTrades: process.env.DATABASE_URL
+      ? await listRecentClosedTradesForSymbol(previousEntry.symbol)
+      : [],
   });
 
   return { entryPrice, stopLoss, takeProfit, evaluation };
@@ -1431,6 +1434,7 @@ export async function executeBrokerTrade(
             "Broker execution is already in progress or pending reconciliation for this setup."
           );
         }
+        requirePayload<WatchlistEntry>(existing, "WATCHLIST");
         dbRowUpdatedAt = existing.updatedAt;
         dbRowStatus = existing.status;
         dbRowPayloadJson = existing.payloadJson;
@@ -1550,7 +1554,7 @@ export async function executeBrokerTrade(
       const db = await getDb();
       const currentRow = await db.tradeLifecycleEntry.findUnique({ where: { id: previousEntry.id } });
       if (currentRow && currentRow.kind === KIND_PAPER_TRADE) {
-        const existingTrade = JSON.parse(currentRow.payloadJson) as TradeEntry;
+        const existingTrade = requirePayload<TradeEntry>(currentRow, "PAPER_TRADE");
         if (
           existingTrade.brokerOrderId === order.orderId &&
           (existingTrade.brokerFilledQty ?? 0) > 0
@@ -1617,7 +1621,7 @@ export async function executeBrokerTrade(
           where: { id: previousEntry.id },
         });
         if (currentRow && currentRow.kind === KIND_PAPER_TRADE) {
-          const existingTrade = JSON.parse(currentRow.payloadJson) as TradeEntry;
+          const existingTrade = requirePayload<TradeEntry>(currentRow, "PAPER_TRADE");
           if (existingTrade.brokerOrderId === order.orderId) {
             claimAlreadyMovedToPaperTrade = true;
             const prevQty = Math.max(0, existingTrade.brokerFilledQty ?? 0);
@@ -1822,7 +1826,11 @@ async function reconcileExecutingWatchlistRow(
   row: { id: string; payloadJson: string; createdAt: Date; updatedAt: Date }
 ): Promise<TradeEntry | WatchlistEntry | null> {
   const db = await getDb();
-  const pending = JSON.parse(row.payloadJson) as WatchlistEntry & PendingBrokerClaimMetadata;
+  const pending = requirePayload<WatchlistEntry & PendingBrokerClaimMetadata>(row, "WATCHLIST");
+  const previousJson = pending.pendingOrderParams?.previousPayloadJson;
+  const originalEntry = previousJson === undefined
+    ? pending
+    : requirePayload<WatchlistEntry>({ id: row.id, payloadJson: previousJson }, "WATCHLIST");
   if (!pending.brokerProvider || !pending.brokerClientOrderId) {
     return null;
   }
@@ -1858,16 +1866,9 @@ async function reconcileExecutingWatchlistRow(
   if (status === "REJECTED" || status === "CANCELED") {
     // Authoritative broker confirmation that the order never filled — safe to unlock setup.
     const restoredAt = new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1));
-    const originalPayloadJson = pending.pendingOrderParams?.previousPayloadJson;
     const restoredStatus = pending.pendingOrderParams?.previousStatus ?? "Watching";
-    const baseRestored: WatchlistEntry = originalPayloadJson
-      ? (JSON.parse(originalPayloadJson) as WatchlistEntry)
-      : {
-          ...pending,
-          status: restoredStatus,
-        };
     const restoredEntry: WatchlistEntry = {
-      ...baseRestored,
+      ...originalEntry,
       status: restoredStatus,
       updatedAt: restoredAt.toISOString(),
     };
@@ -1882,9 +1883,6 @@ async function reconcileExecutingWatchlistRow(
     return changed.count === 1 ? restoredEntry : null;
   }
 
-  const originalEntry: WatchlistEntry = pending.pendingOrderParams?.previousPayloadJson
-    ? (JSON.parse(pending.pendingOrderParams.previousPayloadJson) as WatchlistEntry)
-    : pending;
   const recoveredTrade = buildPersistedBrokerTrade(
     originalEntry,
     broker,
@@ -2088,7 +2086,7 @@ async function reconcilePostFinalizationLedger(
       options?.observedLedgerUpdatedAt !== undefined &&
       row.updatedAt.getTime() !== options.observedLedgerUpdatedAt.getTime();
 
-    const ledger = JSON.parse(row.payloadJson) as LedgerEntry;
+    const ledger = requirePayload<LedgerEntry>(row, "LEDGER");
     const initialFills = normalizeExitFillsMap(ledger.brokerExitFills);
     if (
       Object.keys(initialFills).length === 0 &&
@@ -2670,7 +2668,7 @@ async function reconcilePostFinalizationLedger(
 
 async function syncPostFinalizationLedger(
   tradeId: string,
-  initialRow: { payloadJson: string; updatedAt: Date }
+  initialRow: { id: string; payloadJson: string; updatedAt: Date }
 ): Promise<LedgerEntry> {
   const db = await getDb();
   const MAX_REFETCH_CYCLES = 4;
@@ -2678,7 +2676,7 @@ async function syncPostFinalizationLedger(
 
   for (let cycle = 0; cycle < MAX_REFETCH_CYCLES; cycle += 1) {
     const observedLedgerUpdatedAt = currentRow.updatedAt;
-    const ledger = JSON.parse(currentRow.payloadJson) as LedgerEntry;
+    const ledger = requirePayload<LedgerEntry>(currentRow, "LEDGER");
     if (ledger.recordType !== "Closed Trade" || !ledger.brokerOrderId || !ledger.brokerProvider) {
       return ledger;
     }
@@ -2809,7 +2807,7 @@ async function syncPostFinalizationLedger(
   // If repeated concurrent ledger mutations prevented clean non-drifting convergence,
   // return the latest persisted ledger row rather than overwriting with stale snapshots.
   const latestRow = await db.tradeLifecycleEntry.findUnique({ where: { id: tradeId } });
-  return JSON.parse((latestRow ?? currentRow).payloadJson) as LedgerEntry;
+  return requirePayload<LedgerEntry>(latestRow?.kind === KIND_LEDGER ? latestRow : currentRow, "LEDGER");
 }
 
 export async function syncBrokerTrade(
@@ -2828,7 +2826,7 @@ export async function syncBrokerTrade(
   }
   if (row.kind !== KIND_PAPER_TRADE) return null;
 
-  let trade = JSON.parse(row.payloadJson) as TradeEntry;
+  let trade = requirePayload<TradeEntry>(row, "PAPER_TRADE");
   if (!trade.brokerOrderId || !trade.brokerProvider) return trade;
 
   const { broker, isTradeSimulated } = resolveTradeConnector(trade);
@@ -3317,7 +3315,7 @@ export async function closeBrokerTrade(
   const db = await getDb();
   let row = await db.tradeLifecycleEntry.findUnique({ where: { id: tradeId } });
   if (!row || row.kind !== KIND_PAPER_TRADE) return null;
-  const initial = JSON.parse(row.payloadJson) as TradeEntry;
+  const initial = requirePayload<TradeEntry>(row, "PAPER_TRADE");
   if (!initial.brokerOrderId || !initial.brokerProvider) {
     return closeTradeEntry(tradeId, outcome, input);
   }
@@ -3493,6 +3491,7 @@ export async function closeBrokerTrade(
   const exitClientOrderId = buildDeterministicClientOrderId(tradeId, `x${nextExitAttempt}`);
   const claimUpdatedAt = new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1));
   const claimIso = claimUpdatedAt.toISOString();
+  const previousTrade = requirePayload<TradeEntry>(row, "PAPER_TRADE");
   const previousPayloadJson = row.payloadJson;
   const closeNotes = [input.notes, "Closed with broker exit reconciliation"]
     .filter(Boolean)
@@ -3621,7 +3620,7 @@ export async function closeBrokerTrade(
     // Revalidate conflicting delayed close prices against the broker so stale delayed responses never
     // overwrite newer authoritative corrections.
     if (row.kind === KIND_LEDGER) {
-      const ledgerSnapshot = JSON.parse(row.payloadJson) as LedgerEntry;
+      const ledgerSnapshot = requirePayload<LedgerEntry>(row, "LEDGER");
       const existingOrderFill = normalizeExitFillsMap(ledgerSnapshot.brokerExitFills)[exit.orderId];
       const revalidationEvidence: PostFinalizationOrderEvidence[] = [];
       let revalidatedWithBroker = false;
@@ -3699,7 +3698,7 @@ export async function closeBrokerTrade(
     } else if (row.kind !== KIND_PAPER_TRADE) {
       throw new Error("Broker close claim was lost.");
     } else {
-      const latestPersisted = JSON.parse(row.payloadJson) as TradeEntry;
+      const latestPersisted = requirePayload<TradeEntry>(row, "PAPER_TRADE");
       const persistedAttempts = normalizeExitAttemptsMap(latestPersisted.brokerExitAttempts);
       const persistedFills = normalizeExitFillsMap(latestPersisted.brokerExitFills);
       const isActiveAttempt =
@@ -3810,7 +3809,7 @@ export async function closeBrokerTrade(
         if (isActiveAttempt) {
           if (row.updatedAt.getTime() === claimUpdatedAt.getTime()) {
             const restoredWithAttempt: TradeEntry = {
-              ...(JSON.parse(previousPayloadJson) as TradeEntry),
+              ...previousTrade,
               brokerExitAttempt: nextExitAttempt,
               brokerExitAttempts: mergedAttempts,
               brokerClosing: undefined,

@@ -1,4 +1,4 @@
-import { fetchWithTimeout } from "../../utils/fetchWithTimeout";
+import { fetchStatusWithTimeout } from "../../utils/fetchWithTimeout";
 import type { BrokerOrderResponse } from "./types";
 
 export function hasBrokerPersistenceAlertDestination(): boolean {
@@ -18,10 +18,10 @@ export async function alertBrokerOrderWithoutPersistence(order: BrokerOrderRespo
     "Check the broker dashboard and reconcile the position before retrying.",
   ].join("\n");
 
-  const sends: Array<Promise<Response>> = [];
+  const sends: Array<ReturnType<typeof fetchStatusWithTimeout>> = [];
   const webhook = process.env.BROKER_PERSISTENCE_ALERT_WEBHOOK_URL || process.env.DISCORD_WEBHOOK_URL;
   if (webhook) {
-    sends.push(fetchWithTimeout(webhook, {
+    sends.push(fetchStatusWithTimeout(webhook, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content: message }),
@@ -33,7 +33,7 @@ export async function alertBrokerOrderWithoutPersistence(order: BrokerOrderRespo
   const from = process.env.TWILIO_FROM_NUMBER;
   const to = process.env.TWILIO_TO_NUMBER;
   if (sid && token && from && to) {
-    sends.push(fetchWithTimeout(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`, {
+    sends.push(fetchStatusWithTimeout(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`, {
       method: "POST",
       headers: {
         Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`,
@@ -72,11 +72,11 @@ export async function alertBrokerReconciliationRequired(params: {
     "Automated and manual exits are paused until reconciled.",
   ].join("\n");
 
-  const sends: Array<Promise<Response>> = [];
+  const sends: Array<ReturnType<typeof fetchStatusWithTimeout>> = [];
   const webhook = process.env.BROKER_PERSISTENCE_ALERT_WEBHOOK_URL || process.env.DISCORD_WEBHOOK_URL;
   if (webhook) {
     sends.push(
-      fetchWithTimeout(
+      fetchStatusWithTimeout(
         webhook,
         {
           method: "POST",
@@ -94,7 +94,7 @@ export async function alertBrokerReconciliationRequired(params: {
   const to = process.env.TWILIO_TO_NUMBER;
   if (sid && token && from && to) {
     sends.push(
-      fetchWithTimeout(
+      fetchStatusWithTimeout(
         `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`,
         {
           method: "POST",

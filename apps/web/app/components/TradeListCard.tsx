@@ -138,7 +138,11 @@ export function TradeListCard({
               )}
 
               <div className="mt-4 grid gap-3 md:grid-cols-[1fr_auto]">
+                <label htmlFor={`mark-price-${entry.id}`} className="sr-only">
+                  Mark price for {entry.symbol}
+                </label>
                 <input
+                  id={`mark-price-${entry.id}`}
                   value={markPriceDrafts[entry.id] ?? ''}
                   onChange={(event) => onMarkPriceChange(entry.id, event.target.value)}
                   placeholder={entry.currentPrice ? String(entry.currentPrice) : 'Mark price'}

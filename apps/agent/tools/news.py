@@ -79,12 +79,14 @@ def get_company_news(ticker: str) -> dict:
     headlines = []
 
     for article in articles:
+        raw_url = str(article.get("url") or "").strip()
+        safe_url = raw_url if raw_url.startswith(("http://", "https://")) else None
         headlines.append(
             {
-                "headline": article.get("headline"),
-                "source": article.get("source"),
-                "url": article.get("url"),
-                "summary": article.get("summary"),
+                "headline": str(article.get("headline") or "").strip()[:240] or None,
+                "source": str(article.get("source") or "").strip()[:80] or None,
+                "url": safe_url,
+                "summary": str(article.get("summary") or "").strip()[:500] or None,
             }
         )
 

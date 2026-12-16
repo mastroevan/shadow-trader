@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
+    "test:browser": "node --test browser/*.test.mjs",
     "test": "tsx --test \"tests/**/*.test.ts\""
   },
   "dependencies": {
@@ -22,8 +23,10 @@
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
     "autoprefixer": "^10.4.19",
+    "esbuild": "0.28.2",
     "eslint": "^9.25.0",
     "eslint-config-next": "^16.5.1",
+    "playwright": "1.64.1",
     "postcss": "^8.4.38",
     "tailwindcss": "^3.4.4",
     "tsx": "^4.22.4",

@@ -1,8 +1,38 @@
 import json
 import os
 import re
+import threading
 from typing import Any, Optional
 import requests
+
+_HTTP_THREAD_LOCAL = threading.local()
+_ORIGINAL_REQUESTS_POST = requests.post
+
+
+def _get_thread_session() -> requests.Session:
+    session = getattr(_HTTP_THREAD_LOCAL, "session", None)
+    if session is None:
+        session = requests.Session()
+        _HTTP_THREAD_LOCAL.session = session
+    return session
+
+
+def _http_post(url: str, **kwargs: Any) -> requests.Response:
+    # Preserve monkeypatching `providers.requests.post` in tests while reusing
+    # thread-local HTTP connection pools during concurrent production calls.
+    if requests.post is not _ORIGINAL_REQUESTS_POST:
+        return requests.post(url, **kwargs)
+    return _get_thread_session().post(url, **kwargs)
+
+
+def _parse_json_response(response: requests.Response, provider: str) -> dict[str, Any]:
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise RuntimeError(f"{provider} returned non-JSON response payload.") from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"{provider} returned an invalid response structure.")
+    return payload
 
 SUPPORTED_PROVIDERS: dict[str, dict[str, Any]] = {
     "openai": {
@@ -154,7 +184,7 @@ def _call_openai(model: str, prompt: str, system_prompt: str, timeout: float) ->
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY is not configured.")
 
-    response = requests.post(
+    response = _http_post(
         "https://api.openai.com/v1/chat/completions",
         headers={
             "Authorization": f"Bearer {api_key}",
@@ -174,8 +204,23 @@ def _call_openai(model: str, prompt: str, system_prompt: str, timeout: float) ->
     if not response.ok:
         raise provider_http_error("OpenAI", response.status_code)
 
-    payload = response.json()
-    return payload["choices"][0]["message"]["content"]
+    payload = _parse_json_response(response, "OpenAI")
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise RuntimeError("OpenAI returned empty choices list.")
+    message = choices[0].get("message")
+    if not isinstance(message, dict):
+        raise RuntimeError("OpenAI response missing message object.")
+    content = message.get("content")
+    if isinstance(content, list):
+        content = "".join(
+            block.get("text", "")
+            for block in content
+            if isinstance(block, dict) and isinstance(block.get("text"), str)
+        )
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError("OpenAI returned empty message content.")
+    return content
 
 
 def _call_anthropic(model: str, prompt: str, system_prompt: str, timeout: float) -> str:
@@ -183,7 +228,7 @@ def _call_anthropic(model: str, prompt: str, system_prompt: str, timeout: float)
     if not api_key:
         raise RuntimeError("ANTHROPIC_API_KEY is not configured.")
 
-    response = requests.post(
+    response = _http_post(
         "https://api.anthropic.com/v1/messages",
         headers={
             "x-api-key": api_key,
@@ -204,10 +249,19 @@ def _call_anthropic(model: str, prompt: str, system_prompt: str, timeout: float)
     if not response.ok:
         raise provider_http_error("Anthropic", response.status_code)
 
-    payload = response.json()
-    content_blocks = payload.get("content", [])
-    text_pieces = [b.get("text", "") for b in content_blocks if b.get("type") == "text"]
-    return "".join(text_pieces)
+    payload = _parse_json_response(response, "Anthropic")
+    content_blocks = payload.get("content")
+    if not isinstance(content_blocks, list) or not content_blocks:
+        raise RuntimeError("Anthropic returned empty content blocks.")
+    text_pieces = [
+        b.get("text", "")
+        for b in content_blocks
+        if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+    ]
+    combined = "".join(text_pieces)
+    if not combined.strip():
+        raise RuntimeError("Anthropic returned empty text content.")
+    return combined
 
 
 def _call_google_gemini(model: str, prompt: str, system_prompt: str, timeout: float) -> str:
@@ -217,7 +271,7 @@ def _call_google_gemini(model: str, prompt: str, system_prompt: str, timeout: fl
 
     safe_model = validate_model_name(model)
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{safe_model}:generateContent"
-    response = requests.post(
+    response = _http_post(
         url,
         headers={
             "Content-Type": "application/json",
@@ -243,11 +297,21 @@ def _call_google_gemini(model: str, prompt: str, system_prompt: str, timeout: fl
     if not response.ok:
         raise provider_http_error("Google Gemini", response.status_code)
 
-    payload = response.json()
-    candidates = payload.get("candidates", [])
-    if not candidates:
+    payload = _parse_json_response(response, "Google Gemini")
+    candidates = payload.get("candidates")
+    if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
         raise RuntimeError("Gemini returned empty candidate list.")
 
-    parts = candidates[0].get("content", {}).get("parts", [])
-    text_pieces = [p.get("text", "") for p in parts if "text" in p]
-    return "".join(text_pieces)
+    content = candidates[0].get("content")
+    parts = content.get("parts") if isinstance(content, dict) else None
+    if not isinstance(parts, list) or not parts:
+        raise RuntimeError("Gemini returned empty content parts.")
+    text_pieces = [
+        p.get("text", "")
+        for p in parts
+        if isinstance(p, dict) and isinstance(p.get("text"), str)
+    ]
+    combined = "".join(text_pieces)
+    if not combined.strip():
+        raise RuntimeError("Gemini returned empty text content.")
+    return combined

@@ -20,6 +20,8 @@ model TradeLifecycleEntry {
 
   @@index([kind, status])
   @@index([kind, symbol])
+  @@index([kind, symbol, updatedAt])
+  @@index([kind, updatedAt])
   @@index([updatedAt])
 }
 
@@ -34,4 +36,6 @@ model ThesisRecord {
   @@index([symbol])
   @@index([status])
   @@index([generatedAt])
+  @@index([symbol, generatedAt])
+  @@index([status, generatedAt])
 }

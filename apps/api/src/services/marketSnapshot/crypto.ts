@@ -1,4 +1,4 @@
-import { fetchWithTimeout } from "../../utils/fetchWithTimeout";
+import { fetchTextWithTimeout } from "../../utils/fetchWithTimeout";
 import { getFinnhubCryptoNews } from "../finnhub";
 import type {
   Instrument,
@@ -37,20 +37,22 @@ export type CoinbaseCandle = [
 const COINBASE_EXCHANGE_BASE_URL = "https://api.exchange.coinbase.com";
 const COINBASE_MAX_CANDLES_PER_REQUEST = 300;
 
-export async function getCryptoDailyCandles(instrument: Instrument): Promise<CoinbaseCandle[]> {
+export async function getCryptoDailyCandles(instrument: Instrument, signal?: AbortSignal): Promise<CoinbaseCandle[]> {
   if (!instrument.baseAsset || !instrument.quoteAsset) {
     return [];
   }
   try {
-    return await getCoinbaseCandles(getCoinbaseProductId(instrument), 86400);
+    return await getCoinbaseCandles(getCoinbaseProductId(instrument), 86400, { signal });
   } catch {
+    signal?.throwIfAborted();
     return [];
   }
 }
 
 export async function getCryptoQuote(
   instrument: Instrument,
-  prefetchedDailyCandles?: CoinbaseCandle[]
+  prefetchedDailyCandles?: CoinbaseCandle[],
+  signal?: AbortSignal
 ): Promise<MarketQuote> {
   if (!instrument.baseAsset || !instrument.quoteAsset) {
     throw new Error("Crypto instruments require baseAsset and quoteAsset.");
@@ -59,11 +61,11 @@ export async function getCryptoQuote(
   const productId = getCoinbaseProductId(instrument);
   const encodedId = encodeURIComponent(productId);
   const [ticker, stats, candles] = await Promise.all([
-    getCoinbaseJson<CoinbaseTickerResponse>(`/products/${encodedId}/ticker`),
-    getCoinbaseJson<CoinbaseStatsResponse>(`/products/${encodedId}/stats`),
+    getCoinbaseJson<CoinbaseTickerResponse>(`/products/${encodedId}/ticker`, signal),
+    getCoinbaseJson<CoinbaseStatsResponse>(`/products/${encodedId}/stats`, signal),
     prefetchedDailyCandles !== undefined
       ? Promise.resolve(prefetchedDailyCandles)
-      : getCoinbaseCandles(productId, 86400),
+      : getCoinbaseCandles(productId, 86400, { signal }),
   ]);
   const latestCandle = candles[0];
   const previousCandle = candles[1];
@@ -100,14 +102,15 @@ export async function getCryptoQuote(
   };
 }
 
-export async function getCryptoNews(instrument: Instrument): Promise<MarketNewsItem[]> {
+export async function getCryptoNews(instrument: Instrument, signal?: AbortSignal): Promise<MarketNewsItem[]> {
   if (!instrument.baseAsset) return [];
-  return getFinnhubCryptoNews(instrument.baseAsset);
+  return getFinnhubCryptoNews(instrument.baseAsset, signal);
 }
 
 export async function getCryptoTechnicalIndicators(
   instrument: Instrument,
-  prefetchedDailyCandles?: CoinbaseCandle[]
+  prefetchedDailyCandles?: CoinbaseCandle[],
+  signal?: AbortSignal
 ): Promise<TechnicalIndicators | null> {
   if (!instrument.baseAsset || !instrument.quoteAsset) {
     return null;
@@ -117,7 +120,7 @@ export async function getCryptoTechnicalIndicators(
     const candles =
       prefetchedDailyCandles !== undefined
         ? prefetchedDailyCandles
-        : await getCoinbaseCandles(getCoinbaseProductId(instrument), 86400);
+        : await getCoinbaseCandles(getCoinbaseProductId(instrument), 86400, { signal });
     const closes = candles
       .map((candle) => candle[4])
       .filter((close) => Number.isFinite(close) && close > 0)
@@ -135,13 +138,15 @@ export async function getCryptoTechnicalIndicators(
       source: "coinbase-exchange",
     };
   } catch {
+    signal?.throwIfAborted();
     return null;
   }
 }
 
 export async function getCryptoCandles(
   instrument: Instrument,
-  prefetchedDailyCandles?: CoinbaseCandle[]
+  prefetchedDailyCandles?: CoinbaseCandle[],
+  signal?: AbortSignal
 ): Promise<MarketCandle[]> {
   if (!instrument.baseAsset || !instrument.quoteAsset) {
     return [];
@@ -153,11 +158,13 @@ export async function getCryptoCandles(
         ? prefetchedDailyCandles
         : await getCoinbaseCandles(
             getCoinbaseProductId(instrument),
-            getCoinbaseGranularity(instrument.timeframe)
+            getCoinbaseGranularity(instrument.timeframe),
+            { signal }
           );
 
     return toMarketCandles(candles);
   } catch {
+    signal?.throwIfAborted();
     return [];
   }
 }
@@ -230,8 +237,9 @@ function getCoinbaseGranularity(timeframe: Timeframe) {
   return 300;
 }
 
-async function getCoinbaseJson<T>(path: string): Promise<T> {
-  const response = await fetchWithTimeout(`${COINBASE_EXCHANGE_BASE_URL}${path}`, {
+async function getCoinbaseJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const { response, text } = await fetchTextWithTimeout(`${COINBASE_EXCHANGE_BASE_URL}${path}`, {
+    signal,
     headers: {
       Accept: "application/json",
       "User-Agent": "shadow-trader-api",
@@ -242,20 +250,21 @@ async function getCoinbaseJson<T>(path: string): Promise<T> {
     throw new Error(`Coinbase Exchange request failed: ${response.status}`);
   }
 
-  return (await response.json()) as T;
+  return JSON.parse(text) as T;
 }
 
 async function getCoinbaseCandles(
   productId: string,
   granularity: number,
-  window?: { start: string; end: string }
+  options?: { start?: string; end?: string; signal?: AbortSignal }
 ): Promise<CoinbaseCandle[]> {
   const params = new URLSearchParams({ granularity: String(granularity) });
-  if (window?.start) params.set("start", window.start);
-  if (window?.end) params.set("end", window.end);
+  if (options?.start) params.set("start", options.start);
+  if (options?.end) params.set("end", options.end);
 
   const candles = await getCoinbaseJson<unknown>(
-    `/products/${encodeURIComponent(productId)}/candles?${params.toString()}`
+    `/products/${encodeURIComponent(productId)}/candles?${params.toString()}`,
+    options?.signal
   );
 
   if (!Array.isArray(candles)) {

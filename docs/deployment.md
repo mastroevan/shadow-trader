@@ -48,6 +48,7 @@ GOOGLE_MODEL_FAST=gemini-3.5-flash-lite
 GOOGLE_MODEL_DEEP=gemini-3.8-flash
 SHADOW_TRADER_MODE=fast
 FINNHUB_API_KEY
+APP_ENV=production
 ```
 
 API service:
@@ -63,7 +64,7 @@ INTERNAL_API_KEY
 BROKER_PERSISTENCE_ALERT_WEBHOOK_URL=<Discord-compatible critical alert webhook>
 ```
 
-Optional, API service (all have defaults — see `.env.example` for the full list): trade risk gate tuning (`ACCOUNT_BALANCE`, `RISK_PER_TRADE_PERCENT`, `MIN_RISK_REWARD_RATIO`, `MIN_CONFIDENCE_SCORE`, `MIN_VOLUME_RATIO`, `MIN_TREND_STRENGTH`, `COOLDOWN_HOURS_AFTER_LOSS`), the startup scanner (`STARTUP_SCAN_*`), and automation notifications (`DISCORD_WEBHOOK_URL`, `TWILIO_*`).
+Optional, API service (all have defaults — see `.env.example` for the full list): trade risk gate tuning (`ACCOUNT_BALANCE`, `RISK_PER_TRADE_PERCENT`, `MIN_RISK_REWARD_RATIO`, `MIN_CONFIDENCE_SCORE`, `MIN_VOLUME_RATIO`, `MIN_TREND_STRENGTH`, `COOLDOWN_HOURS_AFTER_LOSS`), the startup scanner (`STARTUP_SCAN_*`), automation notifications (`DISCORD_WEBHOOK_URL`, `TWILIO_*`), tiered rate limits and SSE caps (`RATE_LIMIT_ENABLED`, `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_GENERAL_MAX`, `RATE_LIMIT_EXPENSIVE_MAX`, `RATE_LIMIT_EXECUTION_MAX`, `MAX_SSE_STREAMS`, `SHUTDOWN_TIMEOUT_MS`), and PostgreSQL pool limits (`DB_POOL_MAX`, `DB_IDLE_TIMEOUT_MS`, `DB_CONNECT_TIMEOUT_MS`, `DB_STATEMENT_TIMEOUT_MS`).
 
 Risk settings outside the ranges documented in `.env.example` use their defaults. Confirm effective values before enabling broker execution.
 
@@ -83,6 +84,7 @@ AUTH_GITHUB_SECRET=<GitHub OAuth app client secret>
 AUTH_ALLOWED_EMAILS=<required comma-separated email allowlist; empty denies all sign-ins>
 AUTH_GOOGLE_ID=<optional Google OAuth client ID>
 AUTH_GOOGLE_SECRET=<optional Google OAuth client secret>
+AUTH_TRUST_HOST=true
 ```
 
 `AUTH_GOOGLE_ID`/`AUTH_GOOGLE_SECRET` are optional — the "Continue with Google" button only appears on `/login` when both are set.
@@ -91,12 +93,26 @@ Broker-backed trades remain active while entry or exit orders are submitted or p
 
 ## Database Migration
 
-Run Prisma migrations against the deployed database before relying on the hosted API:
+Production disables runtime schema creation. Run migrations from a checkout with the API development dependencies installed, using the same exported `DATABASE_URL` throughout. Check the target database and take a restorable backup before an upgrade. Pause API traffic and background workers during a legacy upgrade because rebuilding the unique ledger index can block writes.
+
+For a fresh database or one already tracked by Prisma, use the normal release procedure from `apps/api`:
+
+```bash
+npx prisma migrate deploy && npx prisma migrate status
+```
+
+### Existing installation without Prisma history
+
+If an earlier version created the tables automatically, a normal deploy can report P3005. First rehearse on a restored copy. Only use this one-time procedure for the legacy Shadow Trader tables in the public schema with **no migration records**. Record the counts of both tables and check representative ledger IDs and thesis payloads before and after.
 
 ```bash
 cd apps/api
-DATABASE_URL="<hosted postgres url>" npx prisma migrate deploy
+npm run db:baseline:legacy &&
+  npx prisma migrate deploy &&
+  npx prisma migrate status
 ```
+
+The baseline command checks columns, primary keys, required indexes and migration history before marking only the initial migration as applied. It accepts the legacy partial ledger key. Deployment adds the P2 indexes and replaces that partial key atomically while preserving ledger IDs. If preflight fails, stop and reconcile the schema differences. Never reset a populated database or force the baseline. If the baseline succeeded but deployment was interrupted, check migration status and resume the normal release procedure. Restart services only after verifying migration status and data preservation.
 
 For local development, use:
 
