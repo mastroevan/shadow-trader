@@ -365,6 +365,10 @@ test('full desk workflow: crypto/stock scan, freshness, risk rejection, paper-tr
   assert.equal(await initialDialog.getByRole('button', { name: /Confirm Open Trade/i }).isDisabled(), true);
   await page.keyboard.press('Escape');
   await initialDialog.waitFor({ state: 'detached' });
+  // The trigger notification can cover Scan Setup with the Linux runner's fonts.
+  const dismissNotice = page.getByRole('button', { name: 'Dismiss notification' });
+  await dismissNotice.click();
+  await dismissNotice.waitFor({ state: 'detached' });
 
   // 2. Scan BTC/USD (crypto): verifies Coinbase freshness indicator and auto-saved watchlist card
   await page.getByRole('button', { name: /Scan Setup/i }).click();
@@ -390,6 +394,8 @@ test('full desk workflow: crypto/stock scan, freshness, risk rejection, paper-tr
   // 4. Open Approved paper trade directly from the MSFT pending card -> verify Trade List -> Close Win -> Trust Ledger
   const confirmOpenBtn = page.locator('button:not([disabled])', { hasText: 'Confirm Open Trade' }).first();
   await confirmOpenBtn.click();
+  await dismissNotice.click();
+  await dismissNotice.waitFor({ state: 'detached' });
   const closeWinBtn = page.getByRole('button', { name: /Closed Win/i }).first();
   await closeWinBtn.waitFor();
   await closeWinBtn.click();
