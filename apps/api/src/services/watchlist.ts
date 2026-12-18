@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type {
   BrokerExitAttemptRecord,
   BrokerExitFillRecord,
@@ -29,6 +29,7 @@ export { parseFirstPriceLevel };
 
 export type WatchlistEntry = {
   id: string;
+  proofKind?: "analysis" | "demo";
   symbol: string;
   direction: string;
   suggestedAction: string;
@@ -80,7 +81,7 @@ export type WatchlistEntry = {
 
 type CreateWatchlistEntryInput = Omit<
   WatchlistEntry,
-  "id" | "createdAt" | "updatedAt" | "entryPriceSource" | "plannedEntryPrice"
+  "id" | "proofKind" | "createdAt" | "updatedAt" | "entryPriceSource" | "plannedEntryPrice"
 >;
 
 export type TradeEntry = WatchlistEntry & {
@@ -340,8 +341,48 @@ export async function listRecentClosedTradesForSymbol(
   return entries;
 }
 
+// The token stays with the caller. The public ID survives kind changes, so a
+// lost HTTP response never requires guessing ownership from a ticker or trace.
+export function proofEntryId(token: string): string {
+  return "proof-" + createHash("sha256").update(token).digest("hex");
+}
+
+// Inspect the raw stored keys before normalization. Even false (a real order
+// rather than a simulation) or zero filled units can be broker evidence.
+function hasBrokerMetadata(entry: WatchlistEntry): boolean {
+  return Object.keys(entry).some(key =>
+    key.startsWith("broker") || key === "executionMode" || key === "pendingOrderParams"
+  );
+}
+
+export async function deleteProofEntry(token: string) {
+  const db = await getDb();
+  const id = proofEntryId(token);
+  const row = await db.tradeLifecycleEntry.findUnique({ where: { id } });
+  if (!row) return null;
+  const { kind, status, updatedAt, payloadJson } = row;
+  if (kind !== KIND_WATCHLIST && kind !== KIND_PAPER_TRADE && kind !== KIND_LEDGER) {
+    throw new WatchlistConflictError("Unknown proof record type.");
+  }
+  const entry = requirePayload<WatchlistEntry | LedgerEntry>(row, kind);
+  const allowed = kind === KIND_WATCHLIST
+    ? MUTABLE_WATCHLIST_STATUSES.includes(status) && (entry.proofKind === "demo" || entry.proofKind === "analysis")
+    : entry.proofKind === "analysis" && status === "Triggered" &&
+      (kind === KIND_PAPER_TRADE || ("recordType" in entry && entry.recordType === "Closed Trade"));
+  if (!allowed || hasBrokerMetadata(entry)) {
+    throw new WatchlistConflictError("Cleanup requires an owned, non-broker proof record.");
+  }
+  // Compare the exact version validated above, including during a kind change.
+  const removed = await db.tradeLifecycleEntry.deleteMany({
+    where: { id, kind, status, updatedAt, payloadJson },
+  });
+  if (!removed.count) throw new WatchlistConflictError("Proof record changed during cleanup. Retry cleanup.");
+  return kind;
+}
+
 export async function upsertWatchlistEntry(
-  input: CreateWatchlistEntryInput
+  input: CreateWatchlistEntryInput,
+  proof?: { token: string; kind: "analysis" | "demo" }
 ): Promise<{ entry: WatchlistEntry; created: boolean }> {
   const db = await getDb();
   const normalizedSymbol = input.symbol.toUpperCase();
@@ -372,6 +413,9 @@ export async function upsertWatchlistEntry(
 
   const created = !existing;
   const existingEntry = existing ? normalizeStoredEntry(requirePayload<WatchlistEntry>(existing, "WATCHLIST")) : null;
+  if ((proof && existing) || existingEntry?.proofKind) {
+    throw new WatchlistConflictError("Proof runs need a separate watchlist entry. Existing setup preserved.", "PROOF_SYMBOL_CONFLICT");
+  }
 
   const parsedEntry = parseFirstPriceLevel(input.entryZone) ?? parseFirstPriceLevel(input.entryTrigger);
   const entryPrice = input.entryPrice ?? parsedEntry ?? input.startPrice ?? null;
@@ -437,7 +481,8 @@ export async function upsertWatchlistEntry(
         ...input,
         symbol: normalizedSymbol,
         status: "Watching",
-        id: randomUUID(),
+        id: proof ? proofEntryId(proof.token) : randomUUID(),
+        proofKind: proof?.kind,
         entryPrice,
         entryPriceSource,
         plannedEntryPrice: input.entryPrice ?? null,
@@ -470,23 +515,37 @@ export async function upsertWatchlistEntry(
       );
     }
   } else {
+    const variants = getCanonicalSymbolVariants(normalizedSymbol).sort();
+    const lockKey = "shadow-trader:watchlist:" + variants[0];
     await db.$transaction(async (tx) => {
-      const concurrentExecuting = await tx.tradeLifecycleEntry.findFirst({
+      // Lock even an absent setup. All inserts share this lock, including UI
+      // and scanner inserts. Recheck after the preceding transaction commits.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+      const conflict = await tx.tradeLifecycleEntry.findFirst({
         where: {
-          kind: KIND_WATCHLIST,
-          symbol: normalizedSymbol,
-          status: "Executing",
+          kind: proof ? { in: [KIND_WATCHLIST, KIND_PAPER_TRADE] } : KIND_WATCHLIST,
+          symbol: { in: variants, mode: "insensitive" },
+          ...(!proof && { OR: [{ symbol: normalizedSymbol }, { id: { startsWith: "proof-" } }] }),
         },
       });
-      if (concurrentExecuting) {
+      if (conflict) {
         throw new WatchlistConflictError(
-          `Cannot rescan ${normalizedSymbol} while a broker execution is in progress or pending reconciliation.`
+          `An active setup or trade for ${normalizedSymbol} already exists. Existing record preserved.`,
+          proof ? "PROOF_SYMBOL_CONFLICT" : "WATCHLIST_EXECUTION_CONFLICT"
         );
       }
-      await tx.tradeLifecycleEntry.create({
-        data: lifecycleRowInput(KIND_WATCHLIST, savedEntry),
-      });
-    });
+      const data = lifecycleRowInput(KIND_WATCHLIST, savedEntry);
+      if (proof) {
+        // Different symbols take different locks. Let the primary key arbitrate
+        // simultaneous uses of the same token without updating the winning row.
+        const inserted = await tx.tradeLifecycleEntry.createMany({ data: [data], skipDuplicates: true });
+        if (inserted.count !== 1) {
+          throw new WatchlistConflictError("Proof token is already in use.", "PROOF_TOKEN_CONFLICT");
+        }
+      } else {
+        await tx.tradeLifecycleEntry.create({ data });
+      }
+    }, { isolationLevel: "ReadCommitted" });
   }
 
   return { entry: savedEntry, created };

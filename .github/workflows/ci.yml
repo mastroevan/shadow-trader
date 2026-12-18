@@ -38,6 +38,11 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run typecheck
+      - name: Verify demo launcher and run proof tests
+        working-directory: .
+        run: |
+          git ls-files --error-unmatch demo/seed.sh
+          npm run test:proofs
       # Unit tests run without a database; the placeholder URL above is only for
       # prisma generate, and would make DB-aware code try to connect.
       - run: npm run test

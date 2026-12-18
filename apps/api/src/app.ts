@@ -88,6 +88,7 @@ export function createApp() {
   app.post("/api/setups/compare", limiters.expensive);
   app.post("/api/backtest/run", limiters.expensive);
   app.post("/api/automation/run", limiters.expensive);
+  app.post("/api/proofs/trigger", limiters.expensive);
   app.post("/api/watchlist/:id/broker-execute", limiters.execution);
   app.post("/api/trade-list/:id/broker-close", limiters.execution);
   app.patch("/api/trade-list/:id/close", limiters.execution);

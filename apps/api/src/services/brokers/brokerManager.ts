@@ -1264,6 +1264,9 @@ async function readBrokerSetup(id: string) {
 }
 
 async function evaluateBrokerSetup(previousEntry: WatchlistEntry, options: ExecuteBrokerTradeOptions) {
+  if (previousEntry.proofKind) {
+    throw new WatchlistConflictError("Proof and demo setups cannot submit broker orders.", "PROOF_PAPER_ONLY");
+  }
   const entryPrice =
     options.entryPrice ??
     previousEntry.entryPrice ??

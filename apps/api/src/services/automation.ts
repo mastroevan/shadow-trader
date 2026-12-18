@@ -2,10 +2,12 @@ import { fetchStatusWithTimeout, RequestTimeoutError } from "../utils/fetchWithT
 import { getFinnhubQuote } from "./finnhub";
 import {
   calculatePaperTradeProfit,
+  getWatchlistEntry,
   listTradeEntries,
   listWatchlistEntries,
   markWatchlistEntryPendingConfirmation,
   updatePaperTradeEntry,
+  WatchlistConflictError,
   type TradeEntry,
   type WatchlistEntry,
 } from "./watchlist";
@@ -91,6 +93,25 @@ export function runTriggerAutomation(): Promise<AutomationRunResult> {
   return runPromise;
 }
 
+// Keep demos outside the shared scheduler promise. Never scan other rows,
+// send notifications or enter the broker reconciliation/exit loop here.
+export async function triggerDemoEntry(id: string): Promise<WatchlistEntry> {
+  const entry = await getWatchlistEntry(id);
+  if (entry?.proofKind !== "demo" || entry.status !== "Watching") {
+    throw new WatchlistConflictError("No matching demo setup is waiting for a trigger.");
+  }
+  const price = await getLatestPrice(entry.symbol);
+  const trigger = evaluateEntryTrigger(entry, price);
+  if (!trigger.triggered) throw new WatchlistConflictError("Demo price has not crossed the entry level.");
+  const pending = await markWatchlistEntryPendingConfirmation(entry.id, {
+    expectedUpdatedAt: entry.updatedAt,
+    triggerPrice: price,
+    triggerReason: trigger.reason,
+  });
+  if (!pending) throw new WatchlistConflictError("Demo setup changed during evaluation.");
+  return pending;
+}
+
 async function executeTriggerAutomation(): Promise<AutomationRunResult> {
   const ranAt = new Date().toISOString();
   const [watchlistEntries, tradeEntries] = await Promise.all([
@@ -109,7 +130,7 @@ async function executeTriggerAutomation(): Promise<AutomationRunResult> {
 
   for (const entry of watchlistEntries) {
     try {
-      if (entry.status !== "Watching") continue;
+      if (entry.proofKind || entry.status !== "Watching") continue;
 
       const price = await getLatestPrice(entry.symbol);
       const trigger = evaluateEntryTrigger(entry, price);
@@ -139,6 +160,7 @@ async function executeTriggerAutomation(): Promise<AutomationRunResult> {
   }
 
   for (const listedTrade of tradeEntries) {
+    if (listedTrade.proofKind === "analysis") continue;
     let trade = listedTrade;
     try {
       if (

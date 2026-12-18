@@ -1,7 +1,10 @@
 import { asyncHandler } from "../middleware/asyncHandler";
 import { Router, type ErrorRequestHandler } from "express";
+import { z } from "zod";
+import { triggerDemoEntry } from "../services/automation";
 import {
   clearLedgerEntries,
+  deleteProofEntry,
   deleteLedgerEntry,
   deleteWatchlistEntry,
   evaluateWatchlistRiskGate,
@@ -10,6 +13,7 @@ import {
   listWatchlistEntries,
   moveWatchlistEntry,
   openPaperTradeEntry,
+  proofEntryId,
   skipPendingWatchlistConfirmation,
   updatePaperTradeEntry,
   upsertWatchlistEntry,
@@ -50,7 +54,10 @@ router.get("/trust-ledger", asyncHandler(async (_req, res) => {
   return res.json({ entries });
 }));
 
-router.post("/watchlist", asyncHandler(async (req, res) => {
+const proofToken = z.string().uuid();
+
+const saveSetup = (proofKind?: "analysis" | "demo") => asyncHandler(async (req, res) => {
+  const proof = proofKind && { kind: proofKind, token: proofToken.parse(req.get("x-proof-token")) };
   const body = req.body ?? {};
   const rawSymbol = String(body.symbol ?? "").trim().toUpperCase();
 
@@ -104,9 +111,23 @@ router.post("/watchlist", asyncHandler(async (req, res) => {
     triggerType: data.triggerType,
     timeHorizon: normalizeTimeHorizon(data.timeHorizon),
     status: "Watching",
-  });
+  }, proof);
 
   return res.status(created ? 201 : 200).json({ entry });
+});
+
+router.post("/watchlist", saveSetup());
+// Separate routes ensure older servers fail closed instead of silently upserting.
+router.post("/proofs/watchlist", saveSetup("analysis"));
+router.post("/proofs/demo", saveSetup("demo"));
+router.post("/proofs/trigger", asyncHandler(async (req, res) => {
+  const token = proofToken.parse(req.get("x-proof-token"));
+  const entry = await triggerDemoEntry(proofEntryId(token));
+  return res.json({ entry });
+}));
+router.delete("/proofs/current", asyncHandler(async (req, res) => {
+  const token = proofToken.parse(req.get("x-proof-token"));
+  return res.json({ deletedKind: await deleteProofEntry(token) });
 }));
 
 router.patch("/watchlist/:id/status", asyncHandler(async (req, res) => {

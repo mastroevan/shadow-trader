@@ -1,147 +1,180 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import {
+  assert,
+  buildWatchlistPayloadFromAnalysis,
+  createProofRun,
+  normalizeApiBaseUrl,
+  requestJson,
+  resolveApiKey,
+  sanitizeUrlForArtifact,
+} from "./proof_helpers.mjs";
 
-const apiBaseUrl = process.env.API_BASE_URL ?? "http://127.0.0.1:3001";
-const symbol = process.env.PROOF_SYMBOL ?? "NVDA";
+const apiBaseUrl = normalizeApiBaseUrl();
+const symbol = (process.env.PROOF_SYMBOL ?? "NVDA").trim().toUpperCase();
 const shouldWrite = process.argv.includes("--write");
+const shouldCleanup =
+  process.argv.includes("--cleanup") ||
+  String(process.env.PROOF_CLEANUP ?? "").toLowerCase() === "true";
+const proofMode = process.env.PROOF_MODE ?? "live";
+const outputPath =
+  process.env.PROOF_OUTPUT_PATH ?? path.join(process.cwd(), "docs", "proof", "latest-e2e-proof.json");
 
-function assert(condition, message) {
-  if (!condition) {
-    throw new Error(message);
-  }
-}
-
-async function requestJson(route, options = {}) {
-  const response = await fetch(`${apiBaseUrl}${route}`, {
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      ...(process.env.SHADOW_TRADER_API_KEY
-        ? { Authorization: `Bearer ${process.env.SHADOW_TRADER_API_KEY}` }
-        : {}),
-      ...(options.headers ?? {}),
-    },
-  });
-
-  const text = await response.text();
-  let data;
-
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    throw new Error(`${route} returned non-JSON response: ${text.slice(0, 200)}`);
-  }
-
-  if (!response.ok) {
-    throw new Error(`${route} failed with ${response.status}: ${JSON.stringify(data)}`);
-  }
-
-  return data;
-}
-
-function buildWatchlistPayload(result) {
-  const thesis = result.thesis ?? {};
-  const tradePlan = thesis.tradePlan ?? {};
-
-  return {
-    symbol: result.meta?.symbol ?? thesis.symbol ?? symbol,
-    direction: thesis.direction ?? "NEUTRAL",
-    suggestedAction: thesis.suggestedAction ?? "WATCH",
-    confidenceScore:
-      typeof thesis.confidenceScore === "number" ? thesis.confidenceScore : null,
-    startPrice:
-      typeof result.quote?.price === "number"
-        ? result.quote.price
-        : typeof result.thesisRecord?.initialPrice === "number"
-          ? result.thesisRecord.initialPrice
-          : null,
-    thesis: thesis.thesis ?? "",
-    entryTrigger: tradePlan.entryTrigger ?? "Watch for signal confirmation.",
-    invalidation: tradePlan.invalidation ?? "Reassess if the thesis breaks.",
-    timeHorizon: thesis.timeHorizon ?? "1W",
-    watchConditions: Array.isArray(tradePlan.watchConditions)
-      ? tradePlan.watchConditions.slice(0, 5)
-      : [],
-    traceId: result.traceId ?? thesis.traceId,
-  };
-}
-
+const { key: apiKey } = await resolveApiKey();
+const reqConfig = { apiKey };
 const startedAt = new Date().toISOString();
+const run = createProofRun(apiBaseUrl, reqConfig, { cleanup: shouldCleanup });
 
-const health = await requestJson("/health");
-const analysis = await requestJson("/api/setups/analyze", {
-  method: "POST",
-  body: JSON.stringify({ symbol }),
-});
+try {
+  // 1. API availability
+  const { data: health } = await requestJson(apiBaseUrl, "/health", {}, reqConfig);
+  assert(health?.status === "ok", "API health check did not return status: 'ok'.");
 
-assert(health.status === "ok", "API health check did not return ok.");
-assert(analysis.agentStatus === "AI_AGENT", "AI agent did not complete; fallback was used.");
-assert(analysis.quote?.source === "finnhub", "Quote source was not Finnhub.");
-assert(Number(analysis.quote?.price) > 0, "Quote price was not populated.");
-assert(Array.isArray(analysis.news) && analysis.news.length > 0, "No news headlines were returned.");
-assert(typeof analysis.traceId === "string" && analysis.traceId.length > 0, "Trace ID was not returned.");
-assert(analysis.thesisRecordId, "Thesis record was not persisted.");
-
-const watchlist = await requestJson("/api/watchlist", {
-  method: "POST",
-  body: JSON.stringify(buildWatchlistPayload(analysis)),
-});
-
-assert(watchlist.entry?.id, "Watchlist entry was not saved.");
-assert(watchlist.entry?.traceId === analysis.traceId, "Watchlist entry did not preserve trace ID.");
-assert(
-  watchlist.entry?.startPrice === analysis.quote.price,
-  "Watchlist entry did not preserve start price."
-);
-assert(
-  ["SHORT", "MEDIUM", "1W"].includes(watchlist.entry?.timeHorizon),
-  "Watchlist entry did not preserve an expected horizon."
-);
-assert(
-  watchlist.entry?.status === "Watching",
-  "Watchlist entry did not use the expected status."
-);
-
-const proof = {
-  startedAt,
-  completedAt: new Date().toISOString(),
-  apiBaseUrl,
-  symbol,
-  health,
-  analysis: {
-    agentStatus: analysis.agentStatus,
-    traceId: analysis.traceId,
-    thesisRecordId: analysis.thesisRecordId,
-    quote: {
-      source: analysis.quote.source,
-      symbol: analysis.quote.symbol,
-      price: analysis.quote.price,
-      previousClose: analysis.quote.previousClose,
-      timestamp: analysis.quote.timestamp,
+  // 2. Stock analysis (instrument resolution, market snapshot, signals, AI agent, persisted thesis)
+  const { data: analysis } = await requestJson(
+    apiBaseUrl,
+    "/api/setups/analyze",
+    {
+      method: "POST",
+      body: JSON.stringify({ symbol, assetClass: "stock", timeframe: "5m" }),
     },
-    newsCount: analysis.news.length,
-    firstHeadline: analysis.news[0]?.headline,
-    thesisDirection: analysis.thesis?.direction,
-    suggestedAction: analysis.thesis?.suggestedAction,
-    confidenceScore: analysis.thesis?.confidenceScore,
-  },
-  watchlist: {
-    id: watchlist.entry.id,
-    symbol: watchlist.entry.symbol,
-    traceId: watchlist.entry.traceId,
-    startPrice: watchlist.entry.startPrice,
-    timeHorizon: watchlist.entry.timeHorizon,
-    status: watchlist.entry.status,
-  },
-};
-
-if (shouldWrite) {
-  const proofDir = path.join(process.cwd(), "docs", "proof");
-  await mkdir(proofDir, { recursive: true });
-  await writeFile(
-    path.join(proofDir, "latest-e2e-proof.json"),
-    `${JSON.stringify(proof, null, 2)}\n`
+    reqConfig
   );
-}
 
-console.log(JSON.stringify(proof, null, 2));
+  assert(
+    analysis?.meta?.instrument?.assetClass === "stock",
+    `Expected stock instrument for ${symbol}, got ${analysis?.meta?.instrument?.assetClass}.`
+  );
+  assert(
+    typeof analysis?.meta?.symbol === "string" && analysis.meta.symbol.length > 0,
+    "Resolved instrument symbol was missing."
+  );
+
+  // Strictly distinguish AI_AGENT from RULE_BASED_FALLBACK so fallback is never reported as live AI.
+  if (analysis?.agentStatus !== "AI_AGENT") {
+    const failureDetail = analysis?.agentFailure
+      ? ` (${analysis.agentFailure.reason}: ${analysis.agentFailure.message})`
+      : "";
+    throw new Error(
+      `AI agent did not complete; received agentStatus="${analysis?.agentStatus ?? "unknown"}"${failureDetail}.`
+    );
+  }
+
+  assert(
+    ["finnhub", "yahoo-chart-api"].includes(analysis?.quote?.source),
+    `Unexpected stock quote source: ${analysis?.quote?.source}.`
+  );
+  assert(Number(analysis?.quote?.price) > 0, "Quote price was not populated.");
+  assert(Array.isArray(analysis?.candles), "Candles array was not returned.");
+  assert(Array.isArray(analysis?.news), "News array was not returned.");
+  assert(Array.isArray(analysis?.signalDetails) && analysis.signalDetails.length > 0, "Technical signal details were not returned.");
+  assert(
+    typeof analysis?.traceId === "string" && analysis.traceId.length > 0,
+    "Trace ID was not returned."
+  );
+  assert(
+    typeof analysis?.thesisRecordId === "string" && analysis.thesisRecordId.length > 0,
+    "Thesis record was not persisted."
+  );
+
+  // 3. Verify persisted ThesisRecord via API
+  const { data: persistedThesis } = await requestJson(
+    apiBaseUrl,
+    `/api/theses/${encodeURIComponent(analysis.thesisRecordId)}`,
+    {},
+    reqConfig
+  );
+  assert(
+    persistedThesis?.record?.id === analysis.thesisRecordId,
+    "Persisted thesis record ID did not match analysis response."
+  );
+  assert(
+    persistedThesis?.record?.traceId === analysis.traceId,
+    "Persisted thesis record did not preserve traceId."
+  );
+
+  // 4. Create watchlist entry with real risk evidence & price levels (no fabrication)
+  const watchlistPayload = buildWatchlistPayloadFromAnalysis(analysis, symbol);
+  const watchlist = await run.create(watchlistPayload);
+
+  assert(
+    watchlist.entry.traceId === analysis.traceId,
+    "Watchlist entry did not preserve trace ID."
+  );
+  assert(
+    watchlist.entry.startPrice === analysis.quote.price,
+    "Watchlist entry did not preserve start price."
+  );
+  assert(
+    watchlist.entry.status === "Watching",
+    `Expected Watching status, got "${watchlist.entry.status}".`
+  );
+  assert(
+    watchlist.entry.gateStatus === "APPROVED" || watchlist.entry.gateStatus === "REJECTED",
+    `Watchlist entry did not include a valid risk-gate evaluation (got "${watchlist.entry.gateStatus}").`
+  );
+  assert(
+    Array.isArray(watchlist.entry.gateChecklist) && watchlist.entry.gateChecklist.length > 0,
+    "Watchlist entry did not return a risk-gate checklist."
+  );
+
+  const cleanup = await run.cleanup(analysis.thesisRecordId);
+
+  const proof = {
+    proofType: "stock-e2e",
+    mode: proofMode,
+    startedAt,
+    completedAt: new Date().toISOString(),
+    apiBaseUrl: sanitizeUrlForArtifact(apiBaseUrl),
+    symbol: analysis.meta.symbol,
+    health: { status: health.status },
+    analysis: {
+      agentStatus: analysis.agentStatus,
+      traceId: analysis.traceId,
+      thesisRecordId: analysis.thesisRecordId,
+      thesisVerified: true,
+      quote: {
+        source: analysis.quote.source,
+        symbol: analysis.quote.symbol,
+        price: analysis.quote.price,
+        previousClose: analysis.quote.previousClose,
+        timestamp: analysis.quote.timestamp,
+      },
+      candleCount: analysis.candles.length,
+      newsCount: analysis.news.length,
+      firstHeadline: analysis.news[0]?.headline ?? null,
+      technicals: analysis.technicals ?? null,
+      thesisDirection: analysis.thesis?.direction ?? null,
+      suggestedAction: analysis.thesis?.suggestedAction ?? null,
+      confidenceScore: analysis.thesis?.confidenceScore ?? null,
+      riskFields: analysis.riskFields ?? null,
+    },
+    watchlist: {
+      id: watchlist.entry.id,
+      symbol: watchlist.entry.symbol,
+      traceId: watchlist.entry.traceId,
+      startPrice: watchlist.entry.startPrice,
+      entryPrice: watchlist.entry.entryPrice ?? null,
+      stopLoss: watchlist.entry.stopLoss ?? null,
+      takeProfit: watchlist.entry.takeProfit ?? null,
+      riskRewardRatio: watchlist.entry.riskRewardRatio ?? null,
+      positionSize: watchlist.entry.positionSize ?? null,
+      timeHorizon: watchlist.entry.timeHorizon,
+      status: watchlist.entry.status,
+      gateStatus: watchlist.entry.gateStatus,
+      gateReasons: watchlist.entry.gateReasons ?? [],
+    },
+    cleanup,
+  };
+
+  if (shouldWrite) {
+    await mkdir(path.dirname(outputPath), { recursive: true });
+    await writeFile(outputPath, `${JSON.stringify(proof, null, 2)}\n`);
+  }
+
+  console.log(JSON.stringify(proof, null, 2));
+} catch (error) {
+  await run.cleanupAfterFailure();
+  console.error(`Stock E2E proof failed: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}

@@ -96,13 +96,13 @@ DATABASE_URL="" npm test
 DATABASE_URL="" npm run test:integration --prefix apps/api
 ```
 
-The root command runs API, web and agent tests. Without `TEST_DATABASE_URL`, database tests are skipped. The separate integration command repeats the database suite serially. Build the API first because shutdown tests launch the compiled server.
+The root command runs the API, web, agent and proof-helper tests. Without `TEST_DATABASE_URL`, database tests are skipped, including the tests that execute all three proof/demo commands against an isolated API with mocked providers. The separate integration command repeats the database suite serially. Build the API first because shutdown tests launch the compiled server.
 
-Run the Chromium keyboard tests separately from `apps/web` after installing the web dependencies.
+Run the Chromium keyboard and workflow checks separately. From the repository root, after installing the web dependencies, run
 
 ```bash
-npx playwright install chromium --only-shell
-npm run test:browser
+(cd apps/web && npx playwright install chromium --only-shell)
+npm run test:browser --prefix apps/web
 ```
 
 For a database created before Prisma migration tracking, see the [legacy upgrade procedure](docs/deployment.md#existing-installation-without-prisma-history).
@@ -147,15 +147,23 @@ The hosted Render deployment is currently paused, so demos run on the local stac
 
 This repo includes a Render Blueprint at `render.yaml` plus Dockerfiles for the web, API, and agent services. See [docs/deployment.md](docs/deployment.md) for the exact environment variables and deployment order.
 
-## Proof Run
+## Proof Run & Demo Seed
 
-With all three services running, execute:
+Use an isolated local database and start the updated API, agent and PostgreSQL. Set `STARTUP_SCAN_ENABLED=false` before starting the API so the scanner leaves the proof symbols available. The stock and crypto proofs call the configured AI provider and may incur charges. To run the same workflows with mocked providers, use the integration tests above. For the local stack, run
 
 ```bash
-npm run proof:e2e:btc -- --write
+npm run proof:e2e -- --cleanup             # Stock E2E proof (default NVDA)
+npm run proof:e2e:btc -- --write --cleanup # Crypto BTC/USD E2E proof + artifact
+bash demo/seed.sh --cleanup                # Local demo BTC/USD seed + trigger check
 ```
 
-The script runs `BTC/USD`, requires a real AI agent response, confirms Coinbase quote/candle data, saves the watchlist entry, opens and closes a paper trade, and can write a local proof JSON when `-- --write` is included.
+Both proofs require `AI_AGENT` and use the analysis risk evidence. BTC uses the gate's position size. A rejected setup is reported without opening a trade. Add `--require-approved` to the BTC command to require a completed paper trade. `--write` saves a JSON artifact. The commands change application data even without `--write`.
+
+The API refuses to overwrite active setups and trades for the same symbol. A conflict means you should choose an unused symbol or a clean test database. Proof and demo setups cannot submit broker orders.
+
+On failure, all three commands automatically attempt to remove their own watchlist, paper trade or ledger entry using a private per-run token. Use `--cleanup` to remove it after success too. Analysis history is retained. Cleanup refuses records with broker metadata and demo entries that a user has opened as paper trades. If the API becomes unreachable or the process is killed, inspect the watchlist, paper trades and ledger for the reported ID before retrying.
+
+The demo evaluates only its new setup and sends no alerts. Omit `--cleanup` to keep it for manual paper confirmation. It accepts `API_URL` or `API_BASE_URL` and defaults to `http://127.0.0.1:3001`. Non-local targets require `DEMO_ALLOW_REMOTE=true`. `DEMO_PRICE_OVERRIDE` replaces the initial BTC spot request only. The API still fetches a quote for the trigger. For a different `DEMO_SYMBOL`, supply a matching `COINBASE_SPOT_URL` or price override. `DEMO_TIMEOUT_SECONDS` defaults to 20 per request.
 
 ## Project Notes
 
