@@ -3,6 +3,8 @@ import { tradeRiskConfig } from "./tradeRiskConfig";
 import { getCandleSource, getMarketSnapshot, isValidMarketQuote } from "./marketSnapshot";
 import { createThesisRecord } from "./theses";
 import { fetchJsonWithTimeout, fetchTextWithTimeout, RequestTimeoutError } from "../utils/fetchWithTimeout";
+import { deriveAgentEndpointUrl, resolveAgentAnalyzeUrl } from "../utils/agentUrl";
+import { getRequestId } from "../utils/logger";
 import { generateSignals } from "../utils/signals";
 import { getAliasSuggestion, isValidTickerFormat, resolveInstrument } from "../utils/symbols";
 import { agentThesisResponseSchema } from "../utils/validation";
@@ -14,12 +16,15 @@ import type {
   TechnicalIndicators,
 } from "../types/market";
 
-const AGENT_URL = process.env.AGENT_URL ?? "http://localhost:8000/analyze";
 const AGENT_TIMEOUT_MS = Number(process.env.AGENT_TIMEOUT_MS ?? 95000);
-const AGENT_INTERNAL_KEY = process.env.AGENT_INTERNAL_KEY ?? "";
 
 function agentHeaders(): Record<string, string> {
-  return AGENT_INTERNAL_KEY ? { "x-agent-key": AGENT_INTERNAL_KEY } : {};
+  const key = process.env.AGENT_INTERNAL_KEY?.trim() ?? "";
+  const requestId = getRequestId();
+  return {
+    ...(key ? { "x-agent-key": key } : {}),
+    ...(requestId ? { "x-request-id": requestId } : {}),
+  };
 }
 
 export type SetupAnalysisInput = {
@@ -313,7 +318,7 @@ async function getAgentThesis(input: AgentThesisInput): Promise<{
 }> {
   try {
     const { response: agentResponse, text: rawBody } = await fetchTextWithTimeout(
-      AGENT_URL,
+      resolveAgentAnalyzeUrl(),
       {
         method: "POST",
         headers: {
@@ -586,17 +591,19 @@ export function getThesisNumber(thesis: unknown, key: string): number | null {
 }
 
 export async function getAgentModelRegistry() {
-  const modelsUrl = AGENT_URL.replace(/\/analyze\/?$/, "/models");
+  const modelsUrl = deriveAgentEndpointUrl("/models") ?? "http://localhost:8000/models";
   try {
     const { response: res, data } = await fetchJsonWithTimeout(modelsUrl, { headers: agentHeaders() }, 5000);
-    if (res.ok && data) {
-      return data;
+    if (res.ok && data && typeof data === "object" && "providers" in data &&
+        Array.isArray(data.providers) && data.providers.length > 0) {
+      return { source: "agent" as const, providers: data.providers };
     }
   } catch {
     // Fallback to static registry if agent service is down or in standalone mode
   }
 
   return {
+    source: "fallback" as const,
     providers: [
       {
         id: "openai",
@@ -721,7 +728,7 @@ export async function compareSetups(input: {
     news_context: newsSignals.join("\n"),
   };
 
-  const compareUrl = AGENT_URL.replace(/\/analyze\/?$/, "/analyze/compare");
+  const compareUrl = deriveAgentEndpointUrl("/analyze/compare") ?? "http://localhost:8000/analyze/compare";
 
   let res: Response;
   let rawCompareText: string;

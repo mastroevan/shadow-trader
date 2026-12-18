@@ -1,6 +1,12 @@
 node_modules
 .next
+tests
+browser
+coverage
+test-results
+playwright-report
 .env
 .env.*
 *.log
+.DS_Store
 tsconfig.tsbuildinfo

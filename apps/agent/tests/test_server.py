@@ -16,9 +16,7 @@ from server import (
     health_check,
     is_structured_app_request,
     parse_agent_json,
-    require_choice,
     require_confidence,
-    require_string,
     require_string_list,
     root,
     validate_thesis_payload,
@@ -317,7 +315,6 @@ def test_compare_models_endpoint_consensus():
 
 def test_compare_models_runs_in_parallel_caps_targets_and_reports_failures_honestly():
     import threading
-    import time
     from fastapi import HTTPException
     from server import compare_models, CompareRequest, CompareTarget
 

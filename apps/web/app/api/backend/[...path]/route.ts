@@ -1,6 +1,6 @@
 import { auth } from "@/auth";
 import { NextRequest } from "next/server";
-import { executeProxyRequest } from "./proxyHelpers";
+import { executeProxyRequest, resolveInternalApiBaseUrl } from "./proxyHelpers";
 
 type RouteContext = {
   params: Promise<{
@@ -31,7 +31,7 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
 async function proxyRequest(request: NextRequest, path: string[]) {
   return executeProxyRequest(request, path, {
     getSession: () => auth(),
-    apiBaseUrl: process.env.API_INTERNAL_BASE_URL ?? "http://localhost:3001",
+    apiBaseUrl: resolveInternalApiBaseUrl(),
     internalApiKey: process.env.INTERNAL_API_KEY,
   });
 }

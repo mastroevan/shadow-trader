@@ -1,64 +1,129 @@
+databases:
+  - name: shadow-trader-db
+    databaseName: shadow_trader
+    user: shadow_trader
+    plan: 0.1c-256mb
+    postgresMajorVersion: "16"
+    ipAllowList: []
+
 services:
-  - type: web
+  # Private Python FastAPI agent — reachable only over Render's private network.
+  # Render Blueprint healthCheckPath applies to web services only; container liveness
+  # is covered by the Dockerfile HEALTHCHECK and verified via API /api/observability/health.
+  - type: pserv
     name: shadow-trader-agent
     runtime: docker
     dockerfilePath: apps/agent/Dockerfile
     dockerContext: apps/agent
     plan: starter
-    healthCheckPath: /health
     envVars:
-      - key: OPENAI_API_KEY
-        sync: false
+      - key: PORT
+        value: "8000"
+      - key: APP_ENV
+        value: production
+      - key: SHADOW_TRADER_PROVIDER
+        value: openai
+      - key: SHADOW_TRADER_MODE
+        value: fast
       - key: AGENT_INTERNAL_KEY
+        sync: false
+      - key: OPENAI_API_KEY
         sync: false
       - key: OPENAI_MODEL_FAST
         value: gpt-4o-mini
       - key: OPENAI_MODEL_DEEP
         value: gpt-4o
-      - key: SHADOW_TRADER_MODE
-        value: fast
+      - key: OPENAI_TIMEOUT_MS
+        value: "60000"
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: ANTHROPIC_MODEL_FAST
+        value: claude-haiku-4-5-20251001
+      - key: ANTHROPIC_MODEL_DEEP
+        value: claude-sonnet-4-5-20250929
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GOOGLE_MODEL_FAST
+        value: gemini-3.5-flash-lite
+      - key: GOOGLE_MODEL_DEEP
+        value: gemini-3.8-flash
       - key: FINNHUB_API_KEY
         sync: false
 
-  - type: web
+  # Private Node/Express API — all browser traffic flows through shadow-trader-web's
+  # authenticated server-side proxy (/api/backend/*). Runs Prisma migrations before start.
+  - type: pserv
     name: shadow-trader-api
     runtime: docker
     dockerfilePath: apps/api/Dockerfile
     dockerContext: apps/api
     plan: starter
-    healthCheckPath: /health
+    preDeployCommand: ./node_modules/.bin/prisma migrate deploy
     envVars:
+      - key: NODE_ENV
+        value: production
       - key: PORT
-        value: 3001
+        value: "3001"
+      - key: DB_AUTO_INIT_SCHEMA
+        value: "false"
       - key: DATABASE_URL
+        fromDatabase:
+          name: shadow-trader-db
+          property: connectionString
+      - key: AGENT_HOSTPORT
+        fromService:
+          type: pserv
+          name: shadow-trader-agent
+          property: hostport
+      - key: AGENT_INTERNAL_KEY
+        fromService:
+          type: pserv
+          name: shadow-trader-agent
+          envVarKey: AGENT_INTERNAL_KEY
+      - key: AGENT_TIMEOUT_MS
+        value: "95000"
+      - key: INTERNAL_API_KEY
         sync: false
       - key: FINNHUB_API_KEY
         sync: false
-      - key: AGENT_URL
-        value: https://shadow-trader-agent.onrender.com/analyze
-      - key: AGENT_INTERNAL_KEY
-        sync: false
-      - key: AGENT_TIMEOUT_MS
-        value: 95000
       - key: NEXT_PUBLIC_FRONTEND_URL
         value: https://shadow-trader-web.onrender.com
-      - key: INTERNAL_API_KEY
-        sync: false
+      - key: STARTUP_SCAN_ENABLED
+        value: "false"
+      - key: AUTOMATION_ENABLED
+        value: "false"
+      - key: ALPACA_EXECUTION_MODE
+        value: paper
+      - key: COINBASE_EXECUTION_MODE
+        value: paper
       - key: BROKER_PERSISTENCE_ALERT_WEBHOOK_URL
         sync: false
 
+  # Public Next.js web UI + authenticated server-side backend proxy.
   - type: web
     name: shadow-trader-web
     runtime: docker
     dockerfilePath: apps/web/Dockerfile
     dockerContext: apps/web
     plan: starter
-    healthCheckPath: /
+    healthCheckPath: /api/health
     envVars:
-      - key: API_INTERNAL_BASE_URL
-        value: https://shadow-trader-api.onrender.com
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "3000"
+      - key: API_INTERNAL_HOSTPORT
+        fromService:
+          type: pserv
+          name: shadow-trader-api
+          property: hostport
       - key: INTERNAL_API_KEY
-        sync: false
+        fromService:
+          type: pserv
+          name: shadow-trader-api
+          envVarKey: INTERNAL_API_KEY
+      - key: AUTH_TRUST_HOST
+        value: "true"
       - key: AUTH_SECRET
         sync: false
       - key: AUTH_URL

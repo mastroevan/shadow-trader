@@ -3,6 +3,9 @@ node_modules/
 .next/
 dist/
 build/
+coverage/
+test-results/
+playwright-report/
 apps/web/tsconfig.tsbuildinfo
 
 # Python
@@ -10,14 +13,19 @@ venv/
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+.ruff_cache/
 
-# Mac OS
+# OS
 .DS_Store
 
 # Secrets & Environment Variables
 .env
-.env.local
-apps/**/.env.local
+.env.*
+!.env.example
+apps/**/.env
+apps/**/.env.*
+!apps/web/.env.example
 default-env.json
 gcloud-key.json
 google-service-account.json
@@ -25,8 +33,3 @@ apps/api/google-service-account.json
 
 # API Data
 apps/api/data/
-
-# SAP BTP / CAP Generated Files
-.cdsrc-private.json
-gen/
-*.tar

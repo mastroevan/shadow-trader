@@ -54,7 +54,7 @@ test("API routes enforce authentication, expose /health and /api/observability/h
   });
   assert.equal(bearerRes.status, 200);
 
-  // Observability health reports 200 when agent is reachable, 503 when unreachable
+  // Observability readiness reports 503 when DATABASE_URL is unconfigured even if agent is reachable
   t.mock.method(globalThis, "fetch", async (input: unknown, init?: RequestInit) => {
     const url = String(input);
     if (url.startsWith(baseUrl)) return realFetch(input as Parameters<typeof fetch>[0], init);
@@ -67,18 +67,139 @@ test("API routes enforce authentication, expose /health and /api/observability/h
     throw new Error(`Unexpected external call: ${url}`);
   });
 
-  const obsOk = await realFetch(`${baseUrl}/api/observability/health`, {
+  const obsNoDb = await realFetch(`${baseUrl}/api/observability/health`, {
     headers: { "x-api-key": "secret-p3-key" },
   });
-  assert.equal(obsOk.status, 200);
-  const obsBody = (await obsOk.json()) as {
+  assert.equal(obsNoDb.status, 503);
+  const obsNoDbBody = (await obsNoDb.json()) as {
     status: string;
+    database: { reachable: boolean; reason?: string };
     agent: { reachable: boolean };
     storage: { malformedPayloadCount: number };
   };
-  assert.equal(obsBody.status, "ok");
-  assert.equal(obsBody.agent.reachable, true);
-  assert.equal(typeof obsBody.storage.malformedPayloadCount, "number");
+  assert.equal(obsNoDbBody.status, "degraded");
+  assert.equal(obsNoDbBody.database.reachable, false);
+  assert.equal(obsNoDbBody.agent.reachable, true);
+  assert.equal(typeof obsNoDbBody.storage.malformedPayloadCount, "number");
+  assert.equal("healthUrl" in (obsNoDbBody.agent as Record<string, unknown>), false);
+});
+
+test("model registry identifies fallback on mismatched agent keys and correlates successful requests", async (t) => {
+  const { baseUrl, headers } = await startApi(t);
+  const realFetch = globalThis.fetch;
+  const previous = process.env.AGENT_INTERNAL_KEY;
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGENT_INTERNAL_KEY;
+    else process.env.AGENT_INTERNAL_KEY = previous;
+  });
+  const requests: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: unknown, init?: RequestInit) => {
+    const hdr = new Headers(init?.headers);
+    requests.push(new URL(String(input)).pathname + ":" + hdr.get("x-request-id"));
+    if (hdr.get("x-agent-key") !== "test-agent") {
+      return Response.json({ detail: "Unauthorized" }, { status: 401 });
+    }
+    return Response.json({ providers: [{ id: "openai" }] });
+  });
+  for (const [key, source] of [["mismatch", "fallback"], ["test-agent", "agent"]]) {
+    process.env.AGENT_INTERNAL_KEY = key;
+    const res = await realFetch(baseUrl + "/api/agent/models", {
+      headers: { ...headers, "x-request-id": "models-" + source },
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json() as { source: string; providers: unknown[] };
+    assert.equal(body.source, source);
+    assert.ok(body.providers.length > 0);
+  }
+  assert.deepEqual(requests, ["/models:models-fallback", "/models:models-agent"]);
+});
+
+test("observability readiness validates PostgreSQL and agent health, fails closed on outage, and recovers", dbTest, async (t) => {
+  const dbUrl = await isolatedDatabase(t);
+  const realFetch = globalThis.fetch;
+  const { baseUrl, headers } = await startApi(t, "secret-readiness-key");
+  let agentHealthy = true;
+  let mode = "fast";
+
+  t.mock.method(globalThis, "fetch", async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith(baseUrl)) return realFetch(input as Parameters<typeof fetch>[0], init);
+    if (url.endsWith("/health")) {
+      if (!agentHealthy) {
+        return new Response("unavailable", { status: 503 });
+      }
+      return Response.json({ status: "ok", provider: "openai", mode });
+    }
+    throw new Error(`Unexpected external call: ${url}`);
+  });
+
+  // 1. Both PostgreSQL and agent healthy -> 200
+  const okRes = await realFetch(`${baseUrl}/api/observability/health`, {
+    headers: { ...headers, "x-request-id": "readiness-req-1" },
+  });
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.headers.get("x-request-id"), "readiness-req-1");
+  assert.match(okRes.headers.get("cache-control") ?? "", /no-store/i);
+  const okBody = (await okRes.json()) as {
+    status: string;
+    database: { reachable: boolean };
+    agent: { reachable: boolean; health?: { status: string; provider?: string; mode?: string } };
+    storage: { malformedPayloadCount: number };
+  };
+  assert.equal(okBody.status, "ok");
+  assert.equal(okBody.database.reachable, true);
+  assert.equal(okBody.agent.reachable, true);
+  assert.equal(okBody.agent.health?.status, "ok");
+  assert.doesNotMatch(JSON.stringify(okBody), /localhost:8000|postgresql:/);
+
+  mode = "https://private.invalid/health";
+  const invalid = await realFetch(`${baseUrl}/api/observability/health`, { headers });
+  assert.equal(invalid.status, 503);
+  const invalidBody = await invalid.text();
+  assert.match(invalidBody, /AGENT_INVALID_RESPONSE/);
+  assert.doesNotMatch(invalidBody, /private\.invalid/);
+  mode = "fast";
+
+  // 2. Agent fails -> 503 degraded (liveness /health remains 200)
+  agentHealthy = false;
+  const agentDown = await realFetch(`${baseUrl}/api/observability/health`, { headers });
+  assert.equal(agentDown.status, 503);
+  const agentDownBody = (await agentDown.json()) as {
+    status: string;
+    database: { reachable: boolean };
+    agent: { reachable: boolean; reason?: string };
+  };
+  assert.equal(agentDownBody.status, "degraded");
+  assert.equal(agentDownBody.database.reachable, true);
+  assert.equal(agentDownBody.agent.reachable, false);
+  assert.equal(agentDownBody.agent.reason, "AGENT_UNHEALTHY");
+  assert.equal((await realFetch(`${baseUrl}/health`)).status, 200);
+
+  // 3. Agent recovers -> 200 ok
+  agentHealthy = true;
+  const recovered = await realFetch(`${baseUrl}/api/observability/health`, { headers });
+  assert.equal(recovered.status, 200);
+
+  // 4. Database unavailable -> 503 degraded, then recovery when restored
+  const { disconnectDb } = await import("../services/db");
+  await disconnectDb();
+  process.env.DATABASE_URL = "postgresql://127.0.0.1:1/unreachable";
+  const dbDown = await realFetch(`${baseUrl}/api/observability/health`, { headers });
+  assert.equal(dbDown.status, 503);
+  const dbDownBody = (await dbDown.json()) as {
+    status: string;
+    database: { reachable: boolean; reason?: string };
+    agent: { reachable: boolean };
+  };
+  assert.equal(dbDownBody.status, "degraded");
+  assert.equal(dbDownBody.database.reachable, false);
+  assert.equal(dbDownBody.agent.reachable, true);
+  assert.doesNotMatch(JSON.stringify(dbDownBody), /127\.0\.0\.1:1|unreachable/);
+
+  await disconnectDb();
+  process.env.DATABASE_URL = dbUrl.href;
+  const dbRecovered = await realFetch(`${baseUrl}/api/observability/health`, { headers });
+  assert.equal(dbRecovered.status, 200);
 });
 
 test("setups routes validate inputs and handle snapshot, AI analysis, fallback, compare, and backtest", dbTest, async (t) => {

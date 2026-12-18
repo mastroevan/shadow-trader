@@ -4,24 +4,24 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Shadow Trader is a personal AI market research app: enter a ticker (stock or crypto), and the system fetches live quote/candle data, headlines, and technical signals, sends that evidence to an OpenAI/LangGraph agent, and turns the response into a structured trading thesis plus a watchlist action plan. Watchlist entries can progress through a paper-trading lifecycle (watch → triggered → paper trade → closed/ledger) gated by a risk-management module.
+Shadow Trader is a personal AI market research app: enter a ticker (stock or crypto), and the system fetches live quote/candle data, headlines, and technical signals, sends that evidence to a multi-provider AI agent (OpenAI, Anthropic Claude, or Google Gemini), and turns the response into a structured trading thesis plus a watchlist action plan. Watchlist entries can progress through a paper-trading or broker-backed lifecycle (watch → triggered → paper/broker trade → closed/ledger) gated by a risk-management module.
 
 ## Services (three apps, run independently)
 
-- `apps/web` — Next.js 14 (App Router) frontend + NextAuth (GitHub OAuth) + a proxy API route.
-- `apps/api` — Node/Express + TypeScript backend, Prisma 7 (`@prisma/adapter-pg`) over PostgreSQL.
-- `apps/agent` — Python FastAPI microservice wrapping a LangGraph agent (`langchain_openai`).
+- `apps/web` — Next.js 16 (App Router, `output: "standalone"`) + React 18 frontend + NextAuth v5 (GitHub OAuth + optional Google OAuth, fail-closed `AUTH_ALLOWED_EMAILS` allowlist) + `proxy.ts` middleware + authenticated backend proxy (`/api/backend/[...path]`) + unauthenticated health endpoint (`/api/health`).
+- `apps/api` — Node 22 / Express + TypeScript backend, Prisma 7 (`@prisma/adapter-pg`) over PostgreSQL 16.
+- `apps/agent` — Python 3.11 FastAPI microservice supporting OpenAI, Anthropic Claude, and Google Gemini (plus LangGraph chat mode via `agent.py`).
 
-Data flow: `web (Next.js UI)` → `web /api/backend/[...path]` proxy (adds `x-api-key`, requires NextAuth session) → `api (Express, port 3001)` → Finnhub / Yahoo / Coinbase for market data, and `agent (FastAPI, port 8000)` for the AI thesis → `api` persists everything to Postgres via Prisma and returns to `web`.
+Data flow: `web (Next.js UI)` → `web /api/backend/[...path]` proxy (requires NextAuth session & allowlisted email, adds `x-api-key` and `x-request-id`, resolves `API_INTERNAL_BASE_URL` or `API_INTERNAL_HOSTPORT`) → `api (Express, port 3001)` → Finnhub / Yahoo / Coinbase for market data, and `agent (FastAPI, port 8000, authenticated with x-agent-key, resolved via AGENT_URL or AGENT_HOSTPORT)` for the AI thesis → `api` persists everything to PostgreSQL via Prisma and returns to `web`.
 
 ## Common commands
 
-Install (per app — there is no root workspace tooling):
+Requires **Node.js 22** (`.nvmrc`) and **Python 3.11**. Install per app (there is no root workspace tooling):
 
 ```bash
 cd apps/web && npm install
 cd apps/api && npm install
-cd apps/agent && python3 -m venv venv && source venv/bin/activate && pip install -r requirements.txt
+cd apps/agent && python3.11 -m venv venv && source venv/bin/activate && pip install -r requirements-dev.txt
 ```
 
 Run each service in its own terminal, in this order (agent, then api, then web):
@@ -35,80 +35,93 @@ cd apps/web && npm run dev        # next dev
 API (`apps/api`):
 
 ```bash
-npm run build            # prisma generate && tsc
-npm run test             # tsx --test "src/**/*.test.ts" — runs ALL *.test.ts under src
+npm run build            # cleans dist/, runs prisma generate && tsc -p tsconfig.build.json (excludes tests)
+npm run typecheck        # tsc --noEmit (typechecks source + tests)
+npm run test             # NODE_ENV=test tsx --test "src/**/*.test.ts"
+npm run test:integration # NODE_ENV=test tsx --test --test-concurrency=1 "src/**/*.integration.test.ts"
 npx tsx --test src/services/tradeGatekeeper.test.ts   # run a single test file
-npm run db:push          # prisma db push
 npm run prisma:generate  # regenerate client into src/generated/prisma
-npx prisma migrate dev   # create/apply a local migration
+npx prisma migrate dev   # create/apply a local migration (use `prisma migrate deploy` in production)
 ```
 
-Tests use Node's built-in `node:test` + `node:assert/strict` (not Jest/Vitest). Test files sit next to the code they cover (`*.test.ts`), e.g. `src/utils/signals.test.ts`, `src/utils/symbols.test.ts`, `src/services/tradeGatekeeper.test.ts`.
+Tests use Node's built-in `node:test` + `node:assert/strict` (not Jest/Vitest). Test files sit next to the code they cover (`*.test.ts`, `*.integration.test.ts`).
 
 Web (`apps/web`):
 
 ```bash
-npm run build
-npm run lint    # next lint
-npm run test    # tsx --test "tests/**/*.test.ts" — pure-logic tests for app/utils
+npm run lint             # eslint .
+npx tsc --noEmit
+npm run test             # tsx --test "tests/**/*.test.ts"
+npm run test:browser     # node --test browser/*.test.mjs (Playwright Chromium)
+npm run build            # next build (produces .next/standalone)
 ```
 
-Agent (`apps/agent`): `source venv/bin/activate && python -m pytest tests -q`. From the repo root, `npm test` runs the API, web, and agent suites in sequence.
+Agent (`apps/agent`):
+
+```bash
+source venv/bin/activate
+ruff check .
+pip-audit -r requirements.txt
+python -m pytest tests -q
+```
 
 Root-level (`package.json` at repo root):
 
 ```bash
-npm run proof:e2e:btc -- --write   # scripts/e2e_btc_proof.mjs — full E2E proof against BTC/USD
-npm run proof:e2e                  # scripts/e2e_proof.mjs
+DATABASE_URL="" npm test                      # runs test:api, test:web, test:agent, test:proofs, test:deployment
+npm run test:proofs                           # node --test scripts/proofs.test.mjs
+npm run test:deployment                       # Docker build and cleanup regressions
+npm run proof:e2e -- --cleanup                # scripts/e2e_proof.mjs (stock E2E proof)
+npm run proof:e2e:btc -- --write --cleanup    # scripts/e2e_btc_proof.mjs (BTC/USD E2E proof)
+bash demo/seed.sh --cleanup                   # local BTC/USD demo seed + isolated trigger check
+bash scripts/docker_smoke.sh                  # isolated Postgres 16 + 3-container Docker integration smoke test
 ```
 
-These proof scripts require all three services running locally (or `API_BASE_URL` pointed at a hosted deployment) and exercise the real flow: agent call → quote/candle fetch → watchlist save → paper trade open/close.
-
-Env vars live in a single root `.env` (all three apps `dotenv.config()` up to `../../.env` from their own directory) plus `apps/web/.env.local` for web-only Next.js vars. Copy `.env.example` to get started; see it and `docs/deployment.md` for the full variable list and required-vs-optional split.
+Copy `.env.example` to `.env` for the API and agent. Copy `apps/web/.env.example` to `apps/web/.env.local` for Next.js, including OAuth credentials and the email allowlist. Match `INTERNAL_API_KEY` across both files. Keep database, broker, agent and AI credentials out of the web app. See `docs/deployment.md` for deployment settings.
 
 ## API architecture (`apps/api/src`)
 
-- `index.ts` — Express app wiring. `requireApiKey` middleware (`middleware/apiKeyAuth.ts`) guards every `/api/*` route via `x-api-key` or `Authorization: Bearer <key>`, checked against `INTERNAL_API_KEY`/`SHADOW_TRADER_API_KEY`; if neither is set, auth is a no-op (dev convenience). On boot it also starts `automationScheduler` and `startupScanner`.
-- Routes (`routes/*.ts`) are thin — they parse/validate `req.body`, call a service, and shape the HTTP response. Business logic lives in `services/`.
-- `services/setupAnalysis.ts` — the core orchestration for `POST /api/setups/analyze`: resolves the instrument, fetches a market snapshot, generates technical signals (`utils/signals.ts`), calls the Python agent, validates/normalizes the returned thesis, and persists a `ThesisRecord`. **If the agent call fails or times out, it falls back to `buildFallbackThesis` — a deterministic rule-based thesis** rather than erroring, so callers can distinguish `agentStatus: "AI_AGENT"` vs `"RULE_BASED_FALLBACK"` (see `agentFailure.reason`: `TIMEOUT`, `AGENT_UNREACHABLE`, `AGENT_CONFIG`, `AGENT_QUOTA`, `INVALID_AGENT_RESPONSE`, `AGENT_ERROR`).
-- `services/watchlist.ts` — implements the paper-trading lifecycle as one Prisma model (`TradeLifecycleEntry`) reused for three "kinds" (`WATCHLIST`, `PAPER_TRADE`, `LEDGER`), each row storing its full state as `payloadJson`. Status transitions: `Watching → Triggered Review/Pending Confirmation → Triggered (paper trade) → closed (Ledger)`, or `Watching → Invalidated/Expired (Ledger)`. Moving between kinds is a delete+create inside a `$transaction` (not an update), because kind changes.
-- `services/tradeGatekeeper.ts` + `services/tradeRiskConfig.ts` — the risk gate a `Watching` entry must pass to become `APPROVED` before it can open a paper trade: requires entry/stop/target prices, min confidence score, min risk/reward ratio, direction-consistent stop/target placement, volume ratio (last closed bar vs. recent average, falling back to the stored `volumeConfirmation` boolean for older entries), trend strength, non-zero position size, and no active cooldown on that symbol after a recent loss. All thresholds are env-configurable (`ACCOUNT_BALANCE`, `RISK_PER_TRADE_PERCENT`, `MIN_RISK_REWARD_RATIO`, `MIN_CONFIDENCE_SCORE`, `MIN_VOLUME_RATIO`, `MIN_TREND_STRENGTH`, `COOLDOWN_HOURS_AFTER_LOSS`, etc. — see `tradeRiskConfig.ts` for full list and defaults).
-- `services/automation.ts` + `automationScheduler.ts` — polls `Watching` entries and open paper trades for price-trigger/exit conditions (env-gated by `AUTOMATION_ENABLED`, interval `AUTOMATION_INTERVAL_MS`); can notify via Discord webhook or Twilio SMS if configured. Manual run: `POST /api/automation/run`.
-- `services/startupScanner.ts` — on boot, optionally runs `analyzeSetup` for a configured ticker list (`STARTUP_SCAN_*` env vars) so the watchlist has data without manual scans.
-- `utils/symbols.ts` — normalizes free-text ticker input into an `Instrument` (asset class, symbol, display symbol, exchange, timeframe), including stock/crypto name aliasing (e.g. `"bitcoin"` → `BTC`, `"amazon"` → `AMZN`) and crypto pair parsing (`BTC/USD`, `BTC-USD`, bare `BTC`).
-- `services/brokers/` — `AlpacaBrokerConnector` (equities) and `CoinbaseBrokerConnector` (crypto) behind a `BrokerConnector` interface; `brokerManager.ts` runs the same risk gate (including the post-loss cooldown) before `POST /api/watchlist/:id/broker-execute`. Without API keys both connectors simulate fills. Alpaca honors `ALPACA_EXECUTION_MODE` (paper/live endpoints); Coinbase has no paper environment, so it only sends real orders when `COINBASE_EXECUTION_MODE=live`. Connector failures throw — never convert a failed broker call into a simulated fill. Closing a broker trade cancels open legs and then flattens the position (`closePosition`).
-- `services/marketSnapshot/` — splits stock data-fetching (Finnhub quote/news, Yahoo intraday candles) from crypto (`crypto.ts`, Coinbase-backed) behind one `getMarketSnapshot(instrument)` entry point.
-- `src/generated/prisma/` is generated output (Prisma 7 client, `moduleFormat: cjs`) — do not hand-edit; regenerate with `npm run prisma:generate` after schema changes. Schema is `prisma/schema.prisma`, migrations in `prisma/migrations/`.
-- `prisma.config.ts` loads `../../.env` (repo root) for `DATABASE_URL`, independent of the app's own `dotenv.config()` in `index.ts`.
+- `index.ts` — Express server bootstrap and graceful `SIGTERM`/`SIGINT` shutdown draining HTTP connections, schedulers, SSE streams, active automation, and Prisma pool (`Shadow Trader API shutdown complete.`).
+- `app.ts` — Express app factory. Attaches `requestLoggerMiddleware` (`X-Request-Id` correlation + structured JSON logs), security headers, `/health` (unauthenticated liveness), `requireApiKey` middleware (`middleware/apiKeyAuth.ts` — guards `/api/*` via `x-api-key` or `Authorization: Bearer`, failing closed with HTTP 500 outside `development`/`test` if `INTERNAL_API_KEY` is unset), and tiered rate limiters.
+- `utils/logger.ts` + `middleware/requestLogger.ts` — lightweight structured JSON logger with `AsyncLocalStorage` request correlation and sensitive-value redaction (redacts auth headers, API keys, cookies, DB connection strings, webhook URLs, and sensitive query parameters).
+- `utils/agentUrl.ts` — resolves `AGENT_URL` / `AGENT_HOSTPORT` and derives `/health`, `/models`, `/analyze/compare` cleanly (empty/whitespace `AGENT_HEALTH_URL` falls back properly).
+- `routes/observability.ts` — authenticated readiness endpoint (`GET /api/observability/health`) performing bounded PostgreSQL `SELECT 1` and Python agent `/health` checks (200 healthy / 503 degraded), exposing `malformedPayloadCount`, and omitting internal URLs/credentials.
+- `services/setupAnalysis.ts` — orchestrates `POST /api/setups/analyze` and `POST /api/setups/compare`, forwarding `x-agent-key` and `x-request-id`. Falls back to deterministic `buildFallbackThesis` (`agentStatus: "RULE_BASED_FALLBACK"`) on agent failures/timeouts.
+- `services/watchlist.ts` + `routes/watchlist.ts` — manages the `TradeLifecycleEntry` lifecycle (`WATCHLIST`, `PAPER_TRADE`, `LEDGER`). Dedicated `/api/proofs/*` routes use per-run `x-proof-token` ownership, transactional PostgreSQL advisory locks across canonical symbol aliases (`getCanonicalSymbolVariants`), `PROOF_TOKEN_CONFLICT` handling, and fail-closed broker metadata checks (`hasBrokerMetadata`) on cleanup.
+- `services/tradeGatekeeper.ts` + `services/tradeRiskConfig.ts` — risk gate enforcing entry/stop/target levels, confidence, R:R, volume ratio, trend strength, risk-based position size, and post-loss symbol cooldown.
+- `services/automation.ts` + `automationScheduler.ts` — opt-in polling (`AUTOMATION_ENABLED`, default `false` in `.env.example` / `render.yaml`) and isolated `triggerDemoEntry` (never scans unrelated rows, sends notifications, or triggers broker orders).
+- `services/startupScanner.ts` — optional startup universe scan (`STARTUP_SCAN_ENABLED=false` in `.env.example` and `render.yaml`).
+- `services/brokers/` — `AlpacaBrokerConnector` and `CoinbaseBrokerConnector` behind `BrokerConnector`; two-step `broker-preview` + `broker-execute` with confirmation hash, risk gate + cooldown enforcement, proof-record block (`PROOF_PAPER_ONLY`), and `persistenceAlert.ts` critical alerts + reconciliation guards.
+- `services/db.ts` — Prisma 7 (`@prisma/adapter-pg`) pool management. Runtime schema auto-init is disabled in production (`NODE_ENV=production` or `DB_AUTO_INIT_SCHEMA=false`); production uses `prisma migrate deploy`.
+- `src/generated/prisma/` — generated Prisma 7 client (`moduleFormat: cjs`). Do not hand-edit; regenerate with `npm run prisma:generate`.
 
 ## Agent architecture (`apps/agent`)
 
-- `agent.py` builds a LangGraph `StateGraph` (agent node ⇄ tool node) around `ChatOpenAI`, with tools in `tools/` (`market_data.py`, `technicals.py`, `news.py`). Model selection is `SHADOW_TRADER_MODE` (`fast`/`deep`) mapping to `OPENAI_MODEL_FAST`/`OPENAI_MODEL_DEEP`.
-- `providers.py` adds OpenAI / Anthropic / Google providers (plain `requests` HTTP calls, selected by `SHADOW_TRADER_PROVIDER` and the `*_MODEL_FAST`/`*_MODEL_DEEP` vars) used for structured analysis and model comparison.
-- `server.py` is the FastAPI wrapper exposing `POST /analyze`. It branches on `is_structured_app_request`: if the API sent structured market data (`symbol`/`quote`/`candles`/`signals`), it calls OpenAI directly with a JSON-schema prompt (`build_structured_prompt`) and strictly validates/normalizes the JSON response (`validate_thesis_payload` — enforces required fields, enums like `direction`/`suggestedAction`/`timeHorizon`/`setup.bias`/`setup.setupType`, exactly-2-item `bullishFactors`/`bearishFactors`, confidence in `[0,1]`). If the request is a freeform question instead, it goes through the LangGraph `analyze()` tool-calling path in `agent.py`. A malformed/invalid agent response raises `HTTPException(502)`, which is what triggers the API's rule-based fallback.
-- Module imports use a `try/except ModuleNotFoundError` pattern to support running both as `apps.agent.*` (from repo root) and as a bare local package (`from agent import analyze`) depending on working directory/Docker context — preserve this pattern if you touch imports there.
+- `run_server.py` — direct Python PID 1 entrypoint reading `HOST` and `PORT` (default `0.0.0.0:8000`) for Docker/Render deployments.
+- `server.py` — FastAPI app (`docs_url`/`redoc_url`/`openapi_url` disabled when `APP_ENV=production`), `require_agent_key` (`x-agent-key`, fails closed with 503 if `AGENT_INTERNAL_KEY` is unset), HTTP `X-Request-Id` correlation middleware (`logging_utils.py`), `/health`, `/models`, `/analyze`, and `/analyze/compare`.
+- `providers.py` — OpenAI, Anthropic Claude, and Google Gemini HTTP provider adapters with error sanitization.
+- `agent.py` — LangGraph `StateGraph` chat mode with tools in `tools/` (`market_data.py`, `technicals.py`, `news.py`).
+- Preserve the `try/except ModuleNotFoundError` import pattern so modules work both as `apps.agent.*` and bare local imports.
 
 ## Web architecture (`apps/web`)
 
-- Auth is NextAuth v5 (`auth.ts`) with GitHub OAuth only, JWT sessions, and an optional allowlist (`AUTH_ALLOWED_EMAILS`) enforced in the `signIn` callback. `middleware.ts` currently has an empty matcher (no route protection at the middleware layer) — auth is instead enforced per-request inside the backend proxy route.
-- `app/api/backend/[...path]/route.ts` is the only bridge from the browser to `apps/api`: it requires a NextAuth session, then re-signs every request server-side with `x-api-key: INTERNAL_API_KEY` before forwarding to `API_INTERNAL_BASE_URL`. The browser never sees `INTERNAL_API_KEY`. Any new backend route is reachable automatically through this catch-all — no proxy changes needed.
-- `app/page.tsx` is the top-level client page that composes the UI. Presentational pieces live in `app/components/` (watchlist, trade list, trust ledger, setup ticket, modals for analysis/backtest/model compare/broker), data/state logic in `app/hooks/` (`useWatchlist`, `useMarketSnapshot`, `useTheme`), pure helpers in `app/utils/` (`tradeLogic.ts`, `formatters.ts`, covered by `tests/`), and shared types/constants in `app/types.ts` and `app/constants.ts`.
-
-## Cross-cutting conventions
-
-- Env vars are read once at module scope with numeric/string fallbacks (e.g. `tradeRiskConfig.ts`, `automation.ts`'s `getEntryMovePct`) rather than passed as parameters — follow that pattern for new configuration knobs, and document new vars in `.env.example` and `docs/deployment.md`.
-- Money/price parsing from free-text AI output (`parseFirstPriceLevel` in `watchlist.ts`, `parsePriceLevels` in `automation.ts`) is duplicated between those two files with the same regex approach — check both if you change how price levels are extracted from thesis strings.
-- Long/short direction is inferred by substring match on the `direction` string (`.includes("BEAR")`/`.includes("SHORT")`) in several places rather than a shared enum — this pattern repeats in `tradeGatekeeper.ts`, `watchlist.ts`, and `automation.ts`.
+- `auth.ts` + `authAllowlist.ts` + `proxy.ts` — NextAuth v5 with GitHub OAuth and optional Google OAuth (`AUTH_GOOGLE_ID`/`AUTH_GOOGLE_SECRET`, verified email required), JWT sessions, `trustHost` (`AUTH_TRUST_HOST`), and fail-closed `AUTH_ALLOWED_EMAILS`. `proxy.ts` protects UI pages while excluding `/api/*`, `/login`, and static assets.
+- `app/api/health/route.ts` — unauthenticated `GET /api/health` returning `200` JSON with `Cache-Control: no-store`.
+- `app/api/backend/[...path]/route.ts` + `proxyHelpers.ts` — sole bridge from browser to `apps/api`: enforces session + allowlist + same-origin check on mutations, injects `x-api-key` and `x-request-id`, resolves `API_INTERNAL_BASE_URL` or `API_INTERNAL_HOSTPORT`, and streams SSE responses.
+- `app/page.tsx` composes UI components (`app/components/`), hooks (`app/hooks/`), and pure helpers (`app/utils/`).
 
 ## Don't do
 
 - Do not hand-edit files in `apps/api/src/generated/prisma/`.
-- Put new UI pieces in `app/components/` and stateful logic in `app/hooks/`, following the existing split, rather than growing `app/page.tsx`.
+- Do not use `prisma db push` in production; use `prisma migrate deploy`.
+- Put new UI pieces in `app/components/` and stateful logic in `app/hooks/` rather than growing `app/page.tsx`.
 - Do not add Vitest or Jest dependencies; tests must use `node:test` and `node:assert/strict`.
-- Do not expose `INTERNAL_API_KEY` to the client/browser bundle.
+- Do not expose `INTERNAL_API_KEY` or `AGENT_INTERNAL_KEY` to the browser bundle or logs.
 
 ## Documentation
 
-- `docs/deployment.md` — Full environment variable reference and service setups.
+- `docs/deployment.md` — Render Blueprint, Docker, migrations, broker reconciliation, and environment variable reference.
+- `docs/using-shadow-trader.md` — Local setup, testing, proof runs, and troubleshooting.
+- `render.yaml` — Render Blueprint (PostgreSQL 16 + private agent/API + public web).
 - `apps/api/prisma/schema.prisma` — Source of truth for database schema and relations.
 - `apps/api/src/services/tradeRiskConfig.ts` — Default thresholds for risk rules and paper-trading approval.

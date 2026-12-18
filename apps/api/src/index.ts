@@ -5,12 +5,16 @@ import { startAutomationScheduler, stopAutomationScheduler } from "./services/au
 import { disconnectDb } from "./services/db";
 import { closeAllMarketStreams } from "./services/marketStream";
 import { startStartupScanner, stopStartupScanner } from "./services/startupScanner";
+import { logger } from "./utils/logger";
 
 const app = createApp();
 const PORT = process.env.PORT || 3001;
 
 const server = app.listen(PORT, () => {
-  console.log(`Shadow Trader API running on port ${PORT}`);
+  logger.info("service.started", {
+    message: `Shadow Trader API running on port ${PORT}`,
+    port: String(PORT),
+  });
   startAutomationScheduler();
   startStartupScanner();
 });
@@ -25,13 +29,19 @@ let shuttingDown = false;
 async function gracefulShutdown(signal: NodeJS.Signals) {
   if (shuttingDown) return;
   shuttingDown = true;
-  console.log(`Received ${signal}; shutting down Shadow Trader API cleanly...`);
+  logger.info("service.shutdown_initiated", {
+    signal,
+    message: `Received ${signal}; shutting down Shadow Trader API cleanly...`,
+  });
 
   const background = Promise.all([stopAutomationScheduler(), stopStartupScanner()]);
   closeAllMarketStreams();
 
   const forceTimer = setTimeout(() => {
-    console.warn(`Graceful shutdown timed out after ${SHUTDOWN_TIMEOUT_MS}ms; forcing exit.`);
+    logger.warn("service.shutdown_timeout", {
+      timeoutMs: SHUTDOWN_TIMEOUT_MS,
+      message: `Graceful shutdown timed out after ${SHUTDOWN_TIMEOUT_MS}ms; forcing exit.`,
+    });
     process.exit(1);
   }, SHUTDOWN_TIMEOUT_MS);
   // Keep the deadline referenced even if only an unresolved background promise remains.
@@ -46,11 +56,16 @@ async function gracefulShutdown(signal: NodeJS.Signals) {
     await Promise.all([background, waitForActiveAutomation()]);
     await disconnectDb();
     clearTimeout(forceTimer);
-    console.log("Shadow Trader API shutdown complete.");
+    logger.info("service.shutdown_complete", {
+      message: "Shadow Trader API shutdown complete.",
+    });
     process.exit(0);
   } catch (error) {
     clearTimeout(forceTimer);
-    console.error("Error during graceful shutdown:", error);
+    logger.error("service.shutdown_failed", {
+      error,
+      message: "Error during graceful shutdown.",
+    });
     process.exit(1);
   }
 }

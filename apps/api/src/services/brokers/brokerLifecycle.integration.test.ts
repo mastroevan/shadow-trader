@@ -1362,18 +1362,29 @@ test("concurrent broker execution vs paper-trade, deletion, and rescanning maint
   const testSymbol = `RACE${id.replace(/-/g, "").slice(0, 5).toUpperCase()}`;
   const broker = getBrokerConnector("ALPACA");
 
-  t.mock.method(broker, "submitOrder", async () => {
-    await new Promise((resolve) => setTimeout(resolve, 40));
+  const submitted = createDeferred<void>();
+  const release = createDeferred<void>();
+  const submit = t.mock.method(broker, "submitOrder", async () => {
+    submitted.resolve();
+    await release.promise;
     return order(`entry-race-${id}`, "FILLED", 10, 100);
   });
 
   try {
     await seedWatchlist(id, testSymbol);
-    const [brokerRes, paperRes, deleteRes, rescanRes] = await Promise.allSettled([
-      executeBrokerTrade(id, { quantity: 10 }),
-      new Promise((resolve) => setTimeout(resolve, 10)).then(() => openPaperTradeEntry(id, { quantity: 5 })),
-      new Promise((resolve) => setTimeout(resolve, 15)).then(() => deleteWatchlistEntry(id)),
-      new Promise((resolve) => setTimeout(resolve, 20)).then(() =>
+    const execution = executeBrokerTrade(id, { quantity: 10 });
+    try {
+      // The broker call starts only after the database claim commits. Hold its
+      // response until every competing write has finished, regardless of DB speed.
+      await Promise.race([
+        submitted.promise,
+        execution.then(() => assert.fail("Execution finished before broker submission")),
+      ]);
+      const claimed = await db.tradeLifecycleEntry.findUniqueOrThrow({ where: { id } });
+      assert.equal(claimed.status, "Executing");
+      const attempts = await Promise.allSettled([
+        openPaperTradeEntry(id, { quantity: 5 }),
+        deleteWatchlistEntry(id),
         upsertWatchlistEntry({
           symbol: testSymbol,
           direction: "BULLISH",
@@ -1386,17 +1397,20 @@ test("concurrent broker execution vs paper-trade, deletion, and rescanning maint
           watchConditions: [],
           timeHorizon: "1W",
           status: "Watching",
-        })
-      ),
-    ]);
-
-    assert.equal(brokerRes.status, "fulfilled");
-    assert.equal(paperRes.status, "rejected");
-    assert.ok(paperRes.reason instanceof WatchlistConflictError);
-    assert.equal(deleteRes.status, "rejected");
-    assert.ok(deleteRes.reason instanceof WatchlistConflictError);
-    assert.equal(rescanRes.status, "rejected");
-    assert.ok(rescanRes.reason instanceof WatchlistConflictError);
+        }),
+      ]);
+      for (const attempt of attempts) {
+        assert.equal(attempt.status, "rejected");
+        assert.ok(attempt.reason instanceof WatchlistConflictError);
+      }
+      await t.test("conflicting writes preserve the exact in-flight claim", async () => {
+        assert.deepEqual(await db.tradeLifecycleEntry.findUnique({ where: { id } }), claimed);
+        assert.equal(submit.mock.callCount(), 1);
+      });
+    } finally {
+      release.resolve();
+      await execution;
+    }
 
     const row = await db.tradeLifecycleEntry.findUnique({ where: { id } });
     assert.equal(row?.kind, "PAPER_TRADE");

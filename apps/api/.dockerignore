@@ -1,6 +1,13 @@
 node_modules
 dist
+data
+coverage
 .env
 .env.*
 *.log
+*.db
+*.sqlite*
+.DS_Store
 src/generated
+src/**/*.test.ts
+src/routes/routeTestFixtures.ts

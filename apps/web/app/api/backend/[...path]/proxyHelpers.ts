@@ -3,6 +3,43 @@ import { isAllowedEmail } from "../../../../authAllowlist";
 export const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
 const DEFAULT_PROXY_TIMEOUT_MS = 100_000;
 const MUTATING_METHODS = new Set(["POST", "PATCH", "PUT", "DELETE"]);
+const REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+export function sanitizeProxyRequestId(raw: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return REQUEST_ID_RE.test(trimmed) ? trimmed : null;
+}
+
+export function resolveInternalApiBaseUrl(
+  env: Record<string, string | undefined> = process.env
+): string {
+  const explicit = env.API_INTERNAL_BASE_URL?.trim();
+  if (explicit) return explicit;
+
+  const hostport = env.API_INTERNAL_HOSTPORT?.trim();
+  if (hostport) {
+    return /^https?:\/\//i.test(hostport) ? hostport : `http://${hostport}`;
+  }
+
+  return "http://localhost:3001";
+}
+
+function logProxyEvent(
+  level: "warn" | "error",
+  event: string,
+  fields: Record<string, unknown>
+) {
+  const line = JSON.stringify({
+    timestamp: new Date().toISOString(),
+    level,
+    service: "shadow-trader-web",
+    event,
+    ...fields,
+  });
+  if (level === "error") console.error(line);
+  else console.warn(line);
+}
 
 export type ProxySession = {
   user?: {
@@ -127,42 +164,51 @@ export async function executeProxyRequest(
   path: string[],
   deps: ProxyDependencies
 ): Promise<Response> {
+  const requestId =
+    sanitizeProxyRequestId(request.headers.get("x-request-id")) ??
+    globalThis.crypto.randomUUID();
+  const startedAt = Date.now();
   const session = await deps.getSession();
 
   if (!session?.user || !isAllowedEmail(session.user.email, deps.allowedEmails)) {
     return Response.json(
       { error: "UNAUTHORIZED", message: "Sign in required." },
-      { status: 401 }
+      { status: 401, headers: { "X-Request-Id": requestId } }
     );
   }
 
   if (!isSameOriginRequest(request)) {
     return Response.json(
       { error: "FORBIDDEN_ORIGIN", message: "Cross-origin state-changing requests are not allowed." },
-      { status: 403 }
+      { status: 403, headers: { "X-Request-Id": requestId } }
     );
   }
 
   const internalApiKey = (deps.internalApiKey ?? process.env.INTERNAL_API_KEY ?? "").trim();
 
   if (!internalApiKey) {
+    logProxyEvent("error", "proxy.missing_api_key", {
+      requestId,
+      method: request.method,
+      statusCode: 500,
+    });
     return Response.json(
       {
         error: "MISSING_INTERNAL_API_KEY",
         message: "Server is missing INTERNAL_API_KEY.",
       },
-      { status: 500 }
+      { status: 500, headers: { "X-Request-Id": requestId } }
     );
   }
 
-  const apiBaseUrl = deps.apiBaseUrl ?? process.env.API_INTERNAL_BASE_URL ?? "http://localhost:3001";
+  const apiBaseUrl = deps.apiBaseUrl ?? resolveInternalApiBaseUrl();
   const sourceUrl = new URL(request.url);
   const targetUrl = buildBackendTargetUrl(path, sourceUrl.search, apiBaseUrl);
 
   if (!targetUrl) {
     return Response.json(
       { error: "INVALID_BACKEND_PATH", message: "Invalid backend API path." },
-      { status: 400 }
+      { status: 400, headers: { "X-Request-Id": requestId } }
     );
   }
 
@@ -186,31 +232,53 @@ export async function executeProxyRequest(
       headers: {
         "Content-Type": request.headers.get("Content-Type") ?? "application/json",
         "x-api-key": internalApiKey,
+        "x-request-id": requestId,
       },
       body,
       cache: "no-store",
       signal,
     });
   } catch (error) {
+    const durationMs = Date.now() - startedAt;
     if (error instanceof Error && error.name === "TimeoutError") {
+      logProxyEvent("warn", "proxy.upstream_timeout", {
+        requestId,
+        method: request.method,
+        path: targetUrl.pathname,
+        statusCode: 504,
+        durationMs,
+      });
       return Response.json(
         { error: "UPSTREAM_TIMEOUT", message: "Backend API request timed out." },
-        { status: 504 }
+        { status: 504, headers: { "X-Request-Id": requestId } }
       );
     }
 
     if (request.signal?.aborted) {
-      return new Response(null, { status: 499 });
+      return new Response(null, { status: 499, headers: { "X-Request-Id": requestId } });
     }
 
+    logProxyEvent("error", "proxy.upstream_unavailable", {
+      requestId,
+      method: request.method,
+      path: targetUrl.pathname,
+      statusCode: 502,
+      durationMs,
+    });
     return Response.json(
       { error: "UPSTREAM_UNAVAILABLE", message: "Could not reach backend API." },
-      { status: 502 }
+      { status: 502, headers: { "X-Request-Id": requestId } }
     );
   }
 
+  const echoedRequestId =
+    sanitizeProxyRequestId(response.headers.get("x-request-id")) ?? requestId;
+
   if (NULL_BODY_STATUSES.has(response.status)) {
-    return new Response(null, { status: response.status });
+    return new Response(null, {
+      status: response.status,
+      headers: { "X-Request-Id": echoedRequestId },
+    });
   }
 
   const contentType = response.headers.get("Content-Type") ?? "application/json";
@@ -223,6 +291,7 @@ export async function executeProxyRequest(
         "Cache-Control": "no-cache, no-transform",
         "Connection": "keep-alive",
         "X-Accel-Buffering": "no",
+        "X-Request-Id": echoedRequestId,
       },
     });
   }
@@ -233,6 +302,7 @@ export async function executeProxyRequest(
     status: response.status,
     headers: {
       "Content-Type": contentType,
+      "X-Request-Id": echoedRequestId,
     },
   });
 }

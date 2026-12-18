@@ -1,32 +1,39 @@
-import json
+import copy
 import hmac
+import json
 import math
 import os
+import re
+import time
+import uuid
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-import requests
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 try:
     from apps.agent.agent import UnsupportedChatProviderError, analyze
+    from apps.agent.logging_utils import emit_log, sanitize_request_id
     from apps.agent.providers import (
+        SUPPORTED_PROVIDERS,
+        execute_llm_completion,
         get_available_providers,
         resolve_provider_and_model,
-        execute_llm_completion,
         sanitize_error_text,
-        SUPPORTED_PROVIDERS,
     )
 except ModuleNotFoundError:
     from agent import UnsupportedChatProviderError, analyze
+    from logging_utils import emit_log, sanitize_request_id
     from providers import (
+        SUPPORTED_PROVIDERS,
+        execute_llm_completion,
         get_available_providers,
         resolve_provider_and_model,
-        execute_llm_completion,
         sanitize_error_text,
-        SUPPORTED_PROVIDERS,
     )
 
 load_dotenv()
@@ -85,7 +92,7 @@ def is_production_env() -> bool:
 
 def create_app() -> FastAPI:
     prod = is_production_env()
-    return FastAPI(
+    instance = FastAPI(
         title="Shadow Trader Multi-Provider Agent",
         version="0.2.0",
         description="FastAPI microservice with OpenAI, Anthropic Claude, and Google Gemini support.",
@@ -93,6 +100,47 @@ def create_app() -> FastAPI:
         redoc_url=None if prod else "/redoc",
         openapi_url=None if prod else "/openapi.json",
     )
+
+    if hasattr(instance, "middleware"):
+        @instance.middleware("http")
+        async def request_correlation_middleware(request: Request, call_next):
+            request_id = sanitize_request_id(request.headers.get("x-request-id")) or str(uuid.uuid4())
+            started = time.perf_counter()
+            try:
+                response = await call_next(request)
+            except Exception as exc:
+                duration_ms = round((time.perf_counter() - started) * 1000, 2)
+                emit_log(
+                    "error",
+                    "http.request.error",
+                    {
+                        "requestId": request_id,
+                        "method": request.method,
+                        "path": request.url.path,
+                        "statusCode": 500,
+                        "durationMs": duration_ms,
+                        "message": sanitize_error_text(str(exc)),
+                    },
+                )
+                raise
+
+            duration_ms = round((time.perf_counter() - started) * 1000, 2)
+            response.headers["X-Request-Id"] = request_id
+            level = "error" if response.status_code >= 500 else "warn" if response.status_code >= 400 else "info"
+            emit_log(
+                level,
+                "http.request",
+                {
+                    "requestId": request_id,
+                    "method": request.method,
+                    "path": request.url.path,
+                    "statusCode": response.status_code,
+                    "durationMs": duration_ms,
+                },
+            )
+            return response
+
+    return instance
 
 
 app = create_app()
@@ -124,7 +172,9 @@ def get_models():
 
 
 @app.get("/health")
-def health_check():
+def health_check(response: Response = None):
+    if response is not None:
+        response.headers["Cache-Control"] = "no-store, max-age=0"
     try:
         provider, selected_model, mode = resolve_provider_and_model()
     except ValueError:
@@ -149,7 +199,7 @@ def analyze_trade(request: AnalyzeRequest):
             request.mode,
         )
     except ValueError as err:
-        raise HTTPException(status_code=400, detail=str(err))
+        raise HTTPException(status_code=400, detail=str(err)) from err
 
     try:
         if is_structured_app_request(request):
@@ -178,20 +228,15 @@ def analyze_trade(request: AnalyzeRequest):
         )
 
     except UnsupportedChatProviderError as error:
-        raise HTTPException(status_code=400, detail=str(error))
+        raise HTTPException(status_code=400, detail=str(error)) from error
     except HTTPException:
         raise
     except Exception as error:
         raise HTTPException(
             status_code=500,
             detail=f"Agent analysis failed ({provider}/{selected_model}): {sanitize_error_text(str(error))}",
-        )
+        ) from error
 
-
-from concurrent.futures import ThreadPoolExecutor
-from collections import Counter
-import copy
-import re
 
 MAX_COMPARE_TARGETS = 5
 
@@ -318,7 +363,7 @@ def get_mode_and_model(requested_mode: Optional[str] = None) -> tuple[str, str]:
         )
         return mode, selected_model
     except ValueError as err:
-        raise HTTPException(status_code=400, detail=str(err))
+        raise HTTPException(status_code=400, detail=str(err)) from err
 
 
 def get_openai_timeout_seconds() -> float:

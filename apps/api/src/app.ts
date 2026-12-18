@@ -10,6 +10,7 @@ import { isDevResetAllowed, requireApiKey } from "./middleware/apiKeyAuth";
 import { asyncHandler } from "./middleware/asyncHandler";
 import { errorHandler } from "./middleware/errorHandler";
 import { createRateLimiters } from "./middleware/rateLimit";
+import { requestLoggerMiddleware } from "./middleware/requestLogger";
 import { getDb } from "./services/db";
 
 export function createApp() {
@@ -18,6 +19,7 @@ export function createApp() {
 
   const limiters = createRateLimiters();
 
+  app.use(requestLoggerMiddleware);
   app.use(cors({ origin: process.env.NEXT_PUBLIC_FRONTEND_URL || "http://localhost:3000" }));
   app.use((_req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
