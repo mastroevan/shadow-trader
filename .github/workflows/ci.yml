@@ -61,10 +61,24 @@ jobs:
         run: |
           npx prisma migrate deploy
           npx prisma migrate status
-      - run: npm run test:integration
+      - name: Run API integration tests with matching PostgreSQL archive tools
         env:
           TEST_DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
           DATABASE_URL: ""
+          PG_SERVICE: ${{ job.services.postgres.id }}
+        run: |
+          # Newer host clients can put settings in dumps that PostgreSQL 16 rejects.
+          tools=$(mktemp -d)
+          cat > "$tools/pg_dump" <<'EOF'
+          #!/usr/bin/env bash
+          exec docker exec -i -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD "$PG_SERVICE" "${0##*/}" "$@"
+          EOF
+          chmod +x "$tools/pg_dump"
+          ln -s pg_dump "$tools/pg_restore"
+          export PATH="$tools:$PATH"
+          pg_dump --version
+          pg_restore --version
+          npm run test:integration
 
   web:
     name: Web (audit + lint + test + build)

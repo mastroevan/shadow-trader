@@ -104,7 +104,7 @@ Non-destructive backup, audit, upgrade, and recovery procedure for supported leg
      bash scripts/database_archive.sh restore "$restored" "$archive" &&
      psql -d "$restored" -c '\dt'
    ```
-   The archive script accepts plain database names. Prisma URL options such as `?schema=public` stay out of PostgreSQL client commands. Use a PostgreSQL client at least as recent as the server. The restore skips ownership and grants, so verify both separately. Compare row counts and migration history with the source. Point `DATABASE_URL` at the restored copy for rehearsal before upgrading the original.
+   The archive script accepts plain database names. Prisma URL options such as `?schema=public` stay out of PostgreSQL client commands. Match both archive tools to the server major version for a same-version restore. Newer clients can emit settings such as `transaction_timeout` that PostgreSQL 16 rejects. The restore skips ownership and grants, so verify both separately. Compare row counts and migration history with the source. Point `DATABASE_URL` at the restored copy for rehearsal before upgrading the original.
 2. **Audit migration history and tables (read-only)** and review the JSON classifications of tracked and extra migrations and legacy tables.
    ```bash
    (cd apps/api && npm run db:audit:migrations)
