@@ -35,7 +35,10 @@
     "typescript": "^5.4.5"
   },
   "overrides": {
-    "effect": "^3.22.6"
+    "effect": "^3.22.6",
+    "prisma": {
+      "mysql2": "3.27.0"
+    }
   },
   "allowScripts": {
     "@prisma/engines@7.10.1": true,
