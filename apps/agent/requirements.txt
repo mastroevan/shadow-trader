@@ -1,4 +1,4 @@
-fastapi>=0.156.1,<0.157
+fastapi>=0.168.3,<0.169
 langchain-core>=1.6.12,<2.0
 langchain-openai>=1.7.2,<2.0
 langgraph>=1.2.16,<2.0

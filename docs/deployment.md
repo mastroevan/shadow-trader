@@ -5,7 +5,7 @@ Shadow Trader deploys as three Dockerized services backed by PostgreSQL 16:
 - `shadow-trader-db`: Managed PostgreSQL 16 database (private network only).
 - `shadow-trader-agent`: Python 3.11 FastAPI multi-provider AI agent (`apps/agent`) — **private service (`type: pserv`)**.
 - `shadow-trader-api`: Node 22 / Express / Prisma 7 API (`apps/api`) — **private service (`type: pserv`)**.
-- `shadow-trader-web`: Next.js 16 UI + NextAuth v5 + server-side backend proxy (`apps/web`) — **public web service (`type: web`)**.
+- `shadow-trader-web`: Next.js 16 (React 19) UI + NextAuth v5 + server-side backend proxy (`apps/web`) — **public web service (`type: web`)**.
 
 The active Blueprint definition is [render.yaml](../render.yaml).
 
@@ -85,6 +85,42 @@ npm run db:baseline:legacy &&
 ```
 
 The baseline script validates columns, primary keys, required indexes, and empty migration history before marking only the initial migration as applied; `prisma migrate deploy` then applies the subsequent P2 indexes and unique ledger key atomically while preserving existing trade and broker reconciliation records. Never reset a populated database or force-baseline over schema drift.
+
+### Legacy development databases with historical `BrokerOrder` / `TradingControl` migration
+
+Some early local databases contain an unmerged historical migration (`20260905000000_add_broker_orders_and_trading_control`) and legacy `BrokerOrder` / `TradingControl` tables alongside the active `TradeLifecycleEntry` and `ThesisRecord` tables. The current application stores all broker lifecycle, reconciliation, and ledger evidence inside `TradeLifecycleEntry` and configures risk/trading controls via environment variables, so fresh installations and Render production databases do **not** require `BrokerOrder` or `TradingControl`.
+
+Non-destructive backup, audit, upgrade, and recovery procedure for supported legacy databases:
+
+1. **Take a restorable backup first** (and rehearse on a restored copy):
+   ```bash
+   # From the repository root. Substitute the actual host, port, user and database.
+   # Use .pgpass for credentials and the server's required PGSSLMODE.
+   export PGHOST=127.0.0.1 PGPORT=5432 PGUSER="$(whoami)"
+   archive="shadow_trader_backup_$(date +%Y%m%d_%H%M%S).dump"
+   restored="shadow_restore_$(date +%Y%m%d_%H%M%S)"
+   bash scripts/database_archive.sh backup shadow_trader "$archive" &&
+     createdb -T template0 "$restored" &&
+     bash scripts/database_archive.sh restore "$restored" "$archive" &&
+     psql -d "$restored" -c '\dt'
+   ```
+   The archive script accepts plain database names. Prisma URL options such as `?schema=public` stay out of PostgreSQL client commands. Use a PostgreSQL client at least as recent as the server. The restore skips ownership and grants, so verify both separately. Compare row counts and migration history with the source. Point `DATABASE_URL` at the restored copy for rehearsal before upgrading the original.
+2. **Audit migration history and tables (read-only)** and review the JSON classifications of tracked and extra migrations and legacy tables.
+   ```bash
+   (cd apps/api && npm run db:audit:migrations)
+   ```
+3. **Apply tracked migrations non-destructively and verify idempotency:**
+   ```bash
+   (cd apps/api && npx prisma migrate deploy && npx prisma migrate deploy && npx prisma migrate status)
+   ```
+   `prisma migrate deploy` applies any pending repository migrations (`20261215120000_p2_indexes_and_alignment`, `20261215130000_align_legacy_ledger_key`) while preserving existing `TradeLifecycleEntry`, `ThesisRecord`, `BrokerOrder`, and `TradingControl` rows intact, and `prisma migrate status` reports `Database schema is up to date!`.
+4. **Local schema development (`prisma migrate dev`):** Do not run `prisma migrate dev` against a legacy database containing untracked tables or historical extra migrations (Prisma's shadow-DB drift check will prompt to reset). Use a clean local development database created via `prisma migrate deploy` for future schema authoring.
+5. **Rollback / restore** — Stop writes, restore the backup into a new empty database as above, verify records and run the audit and `npx prisma migrate status` from `apps/api` with `DATABASE_URL` pointing to the restored database. Pending migrations may be expected on the pre-upgrade snapshot. Confirm compatibility with the previous release before switching traffic.
+
+### OAuth host consistency & cookie handling (Local HTTP vs Production HTTPS)
+
+- **Local development (`http://localhost:3000`):** Keep `AUTH_URL=http://localhost:3000`, `AUTH_TRUST_HOST=true`, and access the app via `http://localhost:3000` (not `127.0.0.1:3000`) so Auth.js PKCE/state cookies match the OAuth callback host.
+- **Production (`https://...`):** Set `AUTH_URL` to the exact public HTTPS origin (matching the GitHub/Google OAuth callback URL `<AUTH_URL>/api/auth/callback/github`), keep `AUTH_TRUST_HOST=true`, and use a stable 32+ byte `AUTH_SECRET`. Auth.js automatically issues `Secure` cookies on HTTPS; failed callbacks clear transient check cookies. Explicit `InvalidCheck` failures show `OAuthStateError`. Generic `Configuration` failures retain their original code for diagnosis.
 
 For local development schema work:
 
@@ -172,7 +208,9 @@ AUTH_ALLOWED_EMAILS=<required comma-separated email allowlist; empty denies all 
 ## Client Compatibility Notes
 
 - Model comparison results return `SPLIT` when no option has a strict majority and `INSUFFICIENT` (with `agreementScore: null`) when fewer than two models succeed.
-- Backtests return UTC first/last candle timestamps; Coinbase history is capped at 36 pages of 300 completed candles, and synthetic fallback runs only when explicitly opted in (`30` to `10,800` candles).
+- Setup analyses and model comparisons compute an authoritative server-side `calculatedRiskReward` object (`setup.riskReward` is always the mathematically verified ratio or `N/A`, while original AI commentary is preserved separately in `setup.aiRiskRewardEstimate`).
+- Backtests support configurable `initialCapital` (`100` to `100,000,000`, default `10,000`), `lookbackDays` (`7` to `365`, presets `30/60/90/180/365`), provider/exchange attribution, `coverage` metadata, zero-trade `diagnostics`, and `null` for statistically undefined performance ratios (`winRate`, `profitFactor`, `sharpeRatio`, `sortinoRatio`, `averageWin`, `averageLoss`, `averageHoldingBars`). Coinbase history is capped at 36 pages of 300 completed candles, and synthetic fallback runs only when explicitly opted in (`30` to `10,800` candles).
+- `apps/web/next.config.mjs` explicitly pins `outputFileTracingRoot` and `turbopack.root` to `apps/web` while preserving `output: "standalone"` so `.next/standalone/server.js` builds without workspace-root warnings locally and in Docker/Render.
 
 ## Post-Deploy Verification
 

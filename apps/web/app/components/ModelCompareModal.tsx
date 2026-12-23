@@ -30,41 +30,18 @@ type ModelCompareModalProps = {
   onApplyThesis?: (analysis: ReturnType<typeof comparisonAnalysis>) => void;
 };
 
-const FALLBACK_PROVIDERS: AgentModelRegistryProvider[] = [
-  {
-    id: 'openai',
-    name: 'OpenAI',
-    is_configured: true,
-    default_fast: 'gpt-4o-mini',
-    default_deep: 'gpt-4o',
-    models: [
-      { id: 'gpt-4o-mini', name: 'GPT-4o Mini', tier: 'fast' },
-      { id: 'gpt-4o', name: 'GPT-4o', tier: 'deep' },
-    ],
-  },
-  {
-    id: 'anthropic',
-    name: 'Anthropic Claude',
-    is_configured: false,
-    default_fast: 'claude-haiku-4-5-20251001',
-    default_deep: 'claude-sonnet-4-5-20250929',
-    models: [
-      { id: 'claude-haiku-4-5-20251001', name: 'Claude Haiku 4.5', tier: 'fast' },
-      { id: 'claude-sonnet-4-5-20250929', name: 'Claude Sonnet 4.5', tier: 'deep' },
-    ],
-  },
-  {
-    id: 'google',
-    name: 'Google Gemini',
-    is_configured: false,
-    default_fast: 'gemini-3.5-flash-lite',
-    default_deep: 'gemini-3.8-flash',
-    models: [
-      { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash Lite', tier: 'fast' },
-      { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', tier: 'deep' },
-    ],
-  },
-];
+function comparisonOptions(providers: AgentModelRegistryProvider[]) {
+  return providers.flatMap((provider) =>
+    provider.models.map((model) => ({
+      key: provider.id + '/' + model.id,
+      provider: provider.id,
+      model: model.id,
+      label: provider.name + ' · ' + model.name + ' (' + model.tier + ')',
+      available: provider.is_configured,
+      selected: provider.is_configured && model.id === provider.default_fast,
+    }))
+  );
+}
 
 export function ModelCompareModal({
   isOpen,
@@ -91,16 +68,17 @@ function ModelCompareModalContent({
   assetClass,
   onApplyThesis,
 }: Omit<ModelCompareModalProps, 'isOpen'>) {
-  const [providers, setProviders] = useState<AgentModelRegistryProvider[]>(FALLBACK_PROVIDERS);
-  const [loadingProviders, setLoadingProviders] = useState(false);
+  const [providers, setProviders] = useState<AgentModelRegistryProvider[]>([]);
+  const [loadingProviders, setLoadingProviders] = useState(true);
+  const [registryVersion, setRegistryVersion] = useState(0);
   const [comparing, setComparing] = useState(false);
   const [result, setResult] = useState<SetupComparisonResult | null>(null);
   const [error, setError] = useState('');
-  const [selectedProviders, setSelectedProviders] = useState<Record<string, boolean>>({
-    openai: true,
-    anthropic: true,
-    google: true,
-  });
+  const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const options = comparisonOptions(providers);
+  const targets = options
+    .filter((option) => option.available && selected[option.key])
+    .map(({ provider, model }) => ({ provider, model }));
 
   const compareAbortRef = useRef<AbortController | null>(null);
   const compareRequestIdRef = useRef(0);
@@ -124,20 +102,20 @@ function ModelCompareModalContent({
         const res = await apiFetch(`${API_BASE_URL}/agent/models`, {
           signal: controller.signal,
         });
-        const data = await parseJsonSafe<{ providers?: AgentModelRegistryProvider[] }>(res);
-        if (!active || !res.ok || !Array.isArray(data?.providers) || data.providers.length === 0) {
+        const data = await parseJsonSafe<{ source?: string; providers?: AgentModelRegistryProvider[] }>(res);
+        if (!active) return;
+        if (!res.ok || data?.source === 'fallback' || !data?.providers?.length) {
+          setError('Could not load models. Check the agent connection and refresh models.');
           return;
         }
+        const choices = comparisonOptions(data.providers);
         setProviders(data.providers);
-        const anyConfigured = data.providers.some((p) => p.is_configured);
-        setSelectedProviders(
-          data.providers.reduce<Record<string, boolean>>((acc, provider) => {
-            acc[provider.id] = anyConfigured ? provider.is_configured : true;
-            return acc;
-          }, {})
-        );
-      } catch (err) {
-        if ((err as { name?: string })?.name === 'AbortError') return;
+        setSelected(Object.fromEntries(choices.map((option) => [option.key, option.selected])));
+        if (!choices.some((option) => option.available)) {
+          setError('Configure a provider key and a valid model, then restart the agent.');
+        }
+      } catch {
+        if (active) setError('Could not load models. Check the agent connection and refresh models.');
       } finally {
         if (active) setLoadingProviders(false);
       }
@@ -148,20 +126,10 @@ function ModelCompareModalContent({
       active = false;
       controller.abort();
     };
-  }, []);
+  }, [registryVersion]);
 
   async function handleRunComparison() {
-    const targets = providers
-      .filter((p) => selectedProviders[p.id])
-      .map((p) => ({
-        provider: p.id,
-        model: p.default_fast || p.models[0]?.id,
-      }));
-
-    if (targets.length === 0) {
-      setError('Please select at least one AI provider model.');
-      return;
-    }
+    if (loadingProviders || comparing || !targets.length || targets.length > 5) return;
 
     compareAbortRef.current?.abort();
     const controller = new AbortController();
@@ -248,32 +216,44 @@ function ModelCompareModalContent({
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                  Select Models {loadingProviders ? '(Loading...)' : ''}
+                  Select up to 5 models {loadingProviders ? '(Loading...)' : ''}
                 </span>
+                <button
+                  type="button"
+                  className="ml-3 text-xs font-semibold text-emerald-700 underline dark:text-emerald-400"
+                  aria-disabled={loadingProviders || comparing}
+                  onClick={() => {
+                    if (loadingProviders || comparing) return;
+                    setError('');
+                    setLoadingProviders(true);
+                    setProviders([]);
+                    setSelected({});
+                    setRegistryVersion((version) => version + 1);
+                  }}
+                >
+                  Refresh models
+                </button>
                 <div className="mt-2 flex flex-wrap gap-4">
-                  {providers.map((provider) => {
-                    const modelLabel =
-                      provider.models.find((m) => m.id === provider.default_fast)?.name ||
-                      provider.default_fast ||
-                      provider.name;
+                  {options.map((option) => {
                     return (
                       <label
-                        key={provider.id}
+                        key={option.key}
                         className="flex items-center gap-2 text-sm font-semibold text-zinc-800 dark:text-zinc-200 cursor-pointer"
                       >
                         <input
                           type="checkbox"
-                          checked={Boolean(selectedProviders[provider.id])}
+                          disabled={!option.available || comparing || (!selected[option.key] && targets.length >= 5)}
+                          checked={Boolean(selected[option.key])}
                           onChange={(e) =>
-                            setSelectedProviders((prev) => ({
+                            setSelected((prev) => ({
                               ...prev,
-                              [provider.id]: e.target.checked,
+                              [option.key]: e.target.checked,
                             }))
                           }
                           className="rounded border-zinc-300 text-emerald-600 focus:ring-emerald-500"
                         />
-                        <span>{modelLabel}</span>
-                        {!provider.is_configured && (
+                        <span>{option.label}</span>
+                        {!option.available && (
                           <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
                             No Key
                           </span>
@@ -287,7 +267,7 @@ function ModelCompareModalContent({
               <button
                 type="button"
                 onClick={handleRunComparison}
-                disabled={comparing}
+                disabled={loadingProviders || comparing || !targets.length || targets.length > 5}
                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-500 disabled:opacity-50"
               >
                 {comparing ? (
@@ -522,10 +502,17 @@ function ModelCompareModalContent({
                           </p>
                         </div>
                         <div className="rounded-lg bg-zinc-50 p-2 dark:bg-zinc-800/50">
-                          <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">R:R RATIO</span>
+                          <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">
+                            CALCULATED R:R
+                          </span>
                           <p className="font-mono font-bold text-zinc-800 dark:text-zinc-200">
-                            {setup?.riskReward || 'N/A'}
+                            {setup?.calculatedRiskReward?.formatted || setup?.riskReward || 'N/A'}
                           </p>
+                          {setup?.calculatedRiskReward?.aiEstimateDiscrepancy && setup.calculatedRiskReward.aiEstimate && (
+                            <p className="mt-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                              AI est: {setup.calculatedRiskReward.aiEstimate}
+                            </p>
+                          )}
                         </div>
                         <div className="rounded-lg bg-zinc-50 p-2 dark:bg-zinc-800/50">
                           <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">TRIGGER</span>

@@ -68,3 +68,25 @@ test('an in-flight paper confirmation cannot be dismissed via X, Escape or backd
   await page.mouse.click(2, 2);
   assert.equal(await dialog.count(), 1);
 });
+
+test('comparison waits for the agent registry and recovers on refresh without guessing models', async (t) => {
+  const page = await openFixture(t);
+  let offline = true;
+  await page.route('**/agent/models', route => route.fulfill({
+    json: {
+      source: offline ? 'fallback' : 'agent',
+      providers: [{
+        id: 'openai', name: 'OpenAI', is_configured: true, default_fast: 'custom-fast',
+        models: [{ id: 'custom-fast', name: 'custom-fast', tier: 'fast' }],
+      }],
+    },
+  }));
+  await page.getByRole('button', { name: 'Open 4' }).click();
+  await page.getByText(/Could not load models/).waitFor();
+  const compare = page.getByRole('button', { name: 'Compare Theses' });
+  assert.equal(await compare.isDisabled(), true);
+  offline = false;
+  await page.getByRole('button', { name: 'Refresh models' }).click();
+  await page.getByRole('checkbox', { name: /custom-fast/ }).waitFor();
+  assert.equal(await compare.isEnabled(), true);
+});

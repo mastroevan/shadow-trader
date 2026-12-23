@@ -4,7 +4,7 @@ import { CARD_CLASS } from '../constants';
 import { SavedWatchlistEntry, WatchlistStatus } from '../types';
 import {
   formatCurrency,
-  formatNumber,
+  formatRiskReward,
   formatShortDate,
   parseFirstPriceLevel,
 } from '../utils/formatters';
@@ -113,9 +113,9 @@ export function WatchlistCard({
                         {entry.triggerReason || 'Trade setup triggered.'}
                       </p>
                       <p className="mt-1 text-sm font-bold">
-                        Entry: {formatCurrency(entry.triggerPrice ?? entry.startPrice ?? undefined)} | Stop:{' '}
-                        {formatCurrency(parseFirstPriceLevel(entry.stopLossTrigger) ?? undefined)} | Target:{' '}
-                        {formatCurrency(parseFirstPriceLevel(entry.takeProfitTrigger) ?? undefined)}
+                        Entry: {formatCurrency(entry.triggerPrice ?? entry.entryPrice ?? entry.startPrice ?? undefined)} | Stop:{' '}
+                        {formatCurrency(entry.stopLoss ?? parseFirstPriceLevel(entry.stopLossTrigger) ?? undefined)} | Target:{' '}
+                        {formatCurrency(entry.takeProfit ?? parseFirstPriceLevel(entry.takeProfitTrigger) ?? undefined)}
                       </p>
                       <div className="mt-3 grid gap-2 text-sm font-semibold sm:grid-cols-4">
                         <span>
@@ -124,7 +124,7 @@ export function WatchlistCard({
                             ? 'N/A'
                             : `${Math.round(entry.confidenceScore * 100)}%`}
                         </span>
-                        <span>R/R: {formatNumber(entry.riskRewardRatio)}</span>
+                        <span>R/R: {formatRiskReward(entry.riskRewardRatio)}</span>
                         <span>Size: {entry.positionSize ?? 0}</span>
                         <span>Risk/share: {formatCurrency(entry.riskPerShare ?? undefined)}</span>
                       </div>

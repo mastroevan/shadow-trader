@@ -11,10 +11,11 @@ Focus area: **Financial Services**
 - Fetches stock quotes and company news from Finnhub, stock intraday candles from Yahoo Finance, crypto headlines from Finnhub's crypto market feed, and crypto quotes/candles from Coinbase Exchange.
 - Displays provider timestamps and fetch age for quotes and candles.
 - Generates intraday technical signals and sends structured evidence to the Python FastAPI agent (supporting OpenAI, Anthropic Claude, and Google Gemini, plus multi-model comparison).
-- Produces a structured thesis with two bullish factors, two bearish factors, setup levels, and a watchlist plan.
+- Produces a structured thesis with two bullish factors, two bearish factors, setup levels, mathematically verified risk/reward ratios (separated from unverified AI commentary), and a watchlist plan.
+- Runs historical strategy backtests (Breakout Momentum, VWAP Pullback, Mean Reversion) with configurable initial capital ($100–$100,000,000, default $10,000), expanded lookbacks (30d, 60d, 90d, 180d, 365d, or custom 7–365d), provider/exchange attribution, zero-trade diagnostics, and trade quantities.
 - Evaluates confidence tiers (`75%+` auto-adds, `60–74%` manual review, `<60%` rejected from watchlist) and enforces a deterministic trade risk gate (minimum confidence, risk/reward ratio, volume ratio, trend strength, risk-based position sizing, and post-loss symbol cooldown).
 - Tracks setups across Watch List → Triggered Review → Paper Trade / Broker Trade → Trust Ledger in PostgreSQL via Prisma 7.
-- Protects the web UI with NextAuth v5 (GitHub OAuth + optional Google OAuth) and a fail-closed email allowlist (`AUTH_ALLOWED_EMAILS`).
+- Protects the web UI with NextAuth v5 (GitHub OAuth + optional Google OAuth), automatic stale OAuth cookie recovery on callback failures, and a fail-closed email allowlist (`AUTH_ALLOWED_EMAILS`).
 
 ## Architecture
 

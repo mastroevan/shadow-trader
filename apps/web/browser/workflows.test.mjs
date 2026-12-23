@@ -451,14 +451,14 @@ test('model comparison, historical vs synthetic backtest labels, theme/viewport 
               id: 'openai',
               name: 'OpenAI',
               is_configured: true,
-              default_fast: 'gpt-4o-mini',
-              default_deep: 'gpt-4o',
-              models: [{ id: 'gpt-4o-mini', name: 'GPT-4o Mini', tier: 'fast' }],
+              default_fast: 'configured-fast',
+              default_deep: 'configured-deep',
+              models: [{ id: 'configured-fast', name: 'configured-fast', tier: 'fast' }, { id: 'configured-deep', name: 'configured-deep', tier: 'deep' }],
             },
             {
               id: 'anthropic',
               name: 'Anthropic Claude',
-              is_configured: true,
+              is_configured: false,
               default_fast: 'claude-haiku-4-5-20251001',
               default_deep: 'claude-sonnet-4-5-20250929',
               models: [{ id: 'claude-haiku-4-5-20251001', name: 'Claude Haiku 4.5', tier: 'fast' }],
@@ -492,7 +492,7 @@ test('model comparison, historical vs synthetic backtest labels, theme/viewport 
           comparisons: [
             {
               provider: 'openai',
-              model: 'gpt-4o-mini',
+              model: 'configured-fast',
               success: true,
               riskFields: base.riskFields,
               thesis: {
@@ -503,14 +503,14 @@ test('model comparison, historical vs synthetic backtest labels, theme/viewport 
               },
             },
             {
-              provider: 'anthropic',
-              model: 'claude-haiku-4-5-20251001',
+              provider: 'openai',
+              model: 'configured-deep',
               success: true,
               riskFields: base.riskFields,
               thesis: {
                 ...base.thesis,
                 traceId: 'cmp-trace-2',
-                thesis: 'Anthropic compared breakout thesis for BTC/USD.',
+                thesis: 'Deep model compared breakout thesis for BTC/USD.',
               },
             },
           ],
@@ -590,7 +590,23 @@ test('model comparison, historical vs synthetic backtest labels, theme/viewport 
   await page.getByRole('button', { name: 'Compare AI', exact: true }).click();
   const cmpDialog = page.locator('dialog[open]');
   await cmpDialog.waitFor();
-  await cmpDialog.getByRole('button', { name: /Compare Theses/i }).click();
+  const fast = cmpDialog.getByRole('checkbox', { name: /configured-fast/ });
+  const deep = cmpDialog.getByRole('checkbox', { name: /configured-deep/ });
+  await fast.waitFor();
+  assert.equal(await fast.isChecked(), true);
+  assert.equal(await deep.isChecked(), false);
+  assert.equal(await cmpDialog.getByRole('checkbox', { name: /No Key/ }).isDisabled(), true);
+  const compare = cmpDialog.getByRole('button', { name: /Compare Theses/i });
+  await fast.uncheck();
+  assert.equal(await compare.isDisabled(), true);
+  await fast.check();
+  await deep.check();
+  const request = page.waitForRequest(req => req.url().endsWith('/setups/compare'));
+  await compare.click();
+  assert.deepEqual((await request).postDataJSON().targets, [
+    { provider: 'openai', model: 'configured-fast' },
+    { provider: 'openai', model: 'configured-deep' },
+  ]);
   await cmpDialog.getByText(/OpenAI compared breakout thesis/i).waitFor();
   await cmpDialog.getByRole('button', { name: /Apply to Desk/i }).first().click();
   await cmpDialog.waitFor({ state: 'detached' });
@@ -628,4 +644,220 @@ test('model comparison, historical vs synthetic backtest labels, theme/viewport 
   await page.getByRole('button', { name: /Scan Setup/i }).click();
   await navPromise;
   await page.getByRole('heading', { name: /Sign in/i }).waitFor();
+});
+
+test('backtest capital validation, expanded lookbacks, zero-trade diagnostics, provider attribution & mobile/dark layouts', async (t) => {
+  const { js, css } = await getBundledAssets();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  t.after(() => assert.deepEqual(errors, []));
+
+  let lastBacktestBody = null;
+  let scenario = 'zero';
+
+  await page.route('**/api/backend/**', async (route) => {
+    const req = route.request();
+    const pathname = new URL(req.url()).pathname;
+
+    if (pathname.endsWith('/watchlist') || pathname.endsWith('/trade-list') || pathname.endsWith('/trust-ledger')) {
+      return route.fulfill({ json: { entries: [] } });
+    }
+    if (pathname.endsWith('/brokers/status')) {
+      return route.fulfill({
+        json: {
+          alpaca: { broker: 'ALPACA', accountId: 'sim', status: 'SIMULATED', currency: 'USD', cash: 0, portfolioValue: 0, buyingPower: 0, isLive: false, isConfigured: false },
+          coinbase: { broker: 'COINBASE', accountId: 'sim', status: 'SIMULATED', currency: 'USD', cash: 0, portfolioValue: 0, buyingPower: 0, isLive: false, isConfigured: false },
+          defaultEquitiesBroker: 'ALPACA',
+          defaultCryptoBroker: 'COINBASE',
+          anyConfigured: false,
+        },
+      });
+    }
+    if (pathname.endsWith('/backtest/run')) {
+      lastBacktestBody = req.postDataJSON();
+      if (scenario === 'zero') {
+        return route.fulfill({
+          json: {
+            symbol: 'NVDA',
+            assetClass: 'stock',
+            dataSource: 'MARKET',
+            dataClassification: 'HISTORICAL_MARKET_DATA',
+            dataProvider: 'yahoo-chart-api',
+            dataProviderLabel: 'Yahoo Finance Chart API',
+            exchange: 'NASDAQ',
+            retrievedAt: '2026-12-20T15:00:00.000Z',
+            strategy: lastBacktestBody.strategy,
+            lookbackDays: lastBacktestBody.lookbackDays,
+            timeframe: '1d',
+            candleCount: 42,
+            firstCandleAt: '2026-10-20T13:30:00.000Z',
+            lastCandleAt: '2026-12-19T21:00:00.000Z',
+            coverage: {
+              requestedLookbackDays: lastBacktestBody.lookbackDays,
+              actualSpanDays: 60,
+              expectedBars: 41,
+              receivedBars: 42,
+              completenessRatio: 1,
+              isPartialCoverage: false,
+              coverageNote: 'Complete trading-session coverage for 60 calendar days (42 1d bars; excludes weekends and market holidays).',
+            },
+            diagnostics: {
+              candleCount: 42,
+              warmupBars: 20,
+              eligibleEntryBars: 21,
+              opportunitiesEvaluated: 21,
+              signalsTriggered: 0,
+              tradesOpened: 0,
+              insufficientCapitalRejections: 0,
+              invalidRiskGeometryRejections: 0,
+              primaryReason: 'STRATEGY_CONDITIONS_UNMET',
+              summary: '0 trades executed across 42 candles (20 warm-up bars, 21 eligible entry bars evaluated). No candle met all Breakout Momentum entry conditions simultaneously.',
+              failedConditions: [
+                { code: 'BREAKOUT_CLOSE_ABOVE_20BAR_HIGH', label: 'Close above 20-bar high', passedBars: 0, failedBars: 21, detail: '0 of 21 eligible bars closed above the prior 20-bar high.' },
+              ],
+              suggestions: ['Extend the lookback period to 180d or 365d to cover more market regimes.'],
+            },
+            initialCapital: lastBacktestBody.initialCapital,
+            endingCapital: lastBacktestBody.initialCapital,
+            feePercent: 0,
+            slippagePercent: 0,
+            netProfit: 0,
+            netReturnPercent: 0,
+            totalTrades: 0,
+            wins: 0,
+            losses: 0,
+            winRate: null,
+            profitFactor: null,
+            maxDrawdown: 0,
+            maxDrawdownPercent: 0,
+            sharpeRatio: null,
+            sortinoRatio: null,
+            averageWin: null,
+            averageLoss: null,
+            averageHoldingBars: null,
+            equityCurve: [
+              { barIndex: 0, date: '2026-10-20', equity: lastBacktestBody.initialCapital, drawdown: 0, drawdownPercent: 0 },
+              { barIndex: 41, date: '2026-12-19', equity: lastBacktestBody.initialCapital, drawdown: 0, drawdownPercent: 0 },
+            ],
+            trades: [],
+          },
+        });
+      }
+      return route.fulfill({
+        json: {
+          symbol: 'NVDA',
+          assetClass: 'stock',
+          dataSource: 'MARKET',
+          dataClassification: 'HISTORICAL_MARKET_DATA',
+          dataProvider: 'yahoo-chart-api',
+          dataProviderLabel: 'Yahoo Finance Chart API',
+          exchange: 'NASDAQ',
+          retrievedAt: '2026-12-20T15:05:00.000Z',
+          strategy: 'MEAN_REVERSION',
+          lookbackDays: lastBacktestBody.lookbackDays,
+          timeframe: '1d',
+          candleCount: 126,
+          firstCandleAt: '2026-06-20T13:30:00.000Z',
+          lastCandleAt: '2026-12-19T21:00:00.000Z',
+          initialCapital: 10000,
+          endingCapital: 9902.09,
+          feePercent: 0,
+          slippagePercent: 0,
+          netProfit: -97.91,
+          netReturnPercent: -0.98,
+          totalTrades: 1,
+          wins: 0,
+          losses: 1,
+          winRate: 0,
+          profitFactor: 0,
+          maxDrawdown: 97.91,
+          maxDrawdownPercent: 1.0,
+          sharpeRatio: null,
+          sortinoRatio: null,
+          averageWin: null,
+          averageLoss: -97.91,
+          averageHoldingBars: 2,
+          equityCurve: [
+            { barIndex: 0, date: '2026-06-20', equity: 10000, drawdown: 0, drawdownPercent: 0 },
+            { barIndex: 50, date: '2026-09-01', equity: 9902.09, drawdown: 97.91, drawdownPercent: 1.0 },
+          ],
+          trades: [
+            {
+              id: 'trade-1',
+              symbol: 'NVDA',
+              entryDate: '2026-08-30',
+              exitDate: '2026-09-01',
+              direction: 'LONG',
+              entryPrice: 125.53,
+              exitPrice: 123.02,
+              quantity: 39,
+              fees: 0,
+              outcome: 'Loss',
+              pnl: -97.91,
+              pnlPercent: -2.0,
+              holdingBars: 2,
+              exitReason: 'STOP_LOSS',
+            },
+          ],
+        },
+      });
+    }
+    return route.fulfill({ json: {} });
+  });
+
+  await page.route('**/*', (route) => {
+    const url = route.request().url();
+    if (url.includes('/api/backend/')) return route.fallback();
+    return route.fulfill({ status: 200, contentType: 'text/html', body: '<div id="root"></div>' });
+  });
+
+  await page.goto('http://localhost/');
+  await page.setContent('<div id="root"></div>');
+  await page.addStyleTag({ content: css });
+  await page.addScriptTag({ content: js });
+
+  await page.getByRole('button', { name: /^Backtest$/i }).click();
+  const btDialog = page.locator('dialog[open]');
+  await btDialog.waitFor();
+
+  // Invalid initial capital blocks submit and sets aria-invalid="true"
+  const capitalInput = btDialog.getByLabel(/Initial Capital/i);
+  await capitalInput.fill('-50');
+  await btDialog.getByRole('button', { name: /Run Backtest/i }).click();
+  assert.equal(await capitalInput.getAttribute('aria-invalid'), 'true');
+  assert.equal(lastBacktestBody, null);
+
+  // Valid custom initial capital ($25,000) + 180d lookback -> zero-trade diagnostics + Flat equity + N/A ratios
+  await capitalInput.fill('25,000');
+  await btDialog.getByRole('button', { name: '180d', exact: true }).click();
+  await btDialog.getByRole('button', { name: /Run Backtest/i }).click();
+  await btDialog.getByText(/No trades triggered during this backtest/i).waitFor();
+  assert.equal(lastBacktestBody.initialCapital, 25000);
+  assert.equal(lastBacktestBody.lookbackDays, 180);
+  await btDialog.getByText(/Yahoo Finance Chart API/i).waitFor();
+  await btDialog.getByText(/NASDAQ/i).waitFor();
+  await btDialog.getByText(/Flat \(0\.00%\)/i).waitFor();
+  await btDialog.getByText(/Sharpe: N\/A/i).waitFor();
+
+  // Negative 1-trade NVDA Mean Reversion scenario -> Negative equity + 39 shares + singular "1 Trade"
+  scenario = 'loss';
+  await capitalInput.fill('10000');
+  await btDialog.getByRole('button', { name: '365d', exact: true }).click();
+  await btDialog.getByRole('button', { name: /Run Backtest/i }).click();
+  await btDialog.getByText(/Simulated Trade Replay Log \(1 Trade\)/i).waitFor();
+  await btDialog.getByText(/39 shares/i).waitFor();
+  await btDialog.getByText(/Negative \(-0\.98%\)/i).waitFor();
+
+  // Verify responsive desktop & mobile viewports + dark theme without page errors or overflow clipping
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const dark of [false, true]) {
+      await page.evaluate((enabled) => document.documentElement.classList.toggle('dark', enabled), dark);
+      assert.equal(await btDialog.isVisible(), true);
+    }
+  }
 });

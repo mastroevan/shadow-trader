@@ -93,27 +93,22 @@ def get_selected_model(
     provider: str = "openai",
     mode: Optional[str] = None,
 ) -> tuple[str, str]:
-    resolved_mode = (mode or os.getenv("SHADOW_TRADER_MODE", "fast")).lower()
+    try:
+        from apps.agent.providers import resolve_provider_and_model
+    except ModuleNotFoundError:
+        from providers import resolve_provider_and_model
 
-    if provider == "anthropic":
-        if resolved_mode == "deep":
-            selected_model = os.getenv("ANTHROPIC_MODEL_DEEP", "claude-sonnet-4-5-20250929")
-        else:
-            selected_model = os.getenv("ANTHROPIC_MODEL_FAST", "claude-haiku-4-5-20251001")
-    elif provider == "google":
-        try:
-            from apps.agent.providers import resolve_provider_and_model
-        except ModuleNotFoundError:
-            from providers import resolve_provider_and_model
+    normalized_provider = (provider or os.getenv("SHADOW_TRADER_PROVIDER", "openai")).strip().lower()
+    if normalized_provider in {"openai", "anthropic", "google"}:
         _, selected_model, resolved_mode = resolve_provider_and_model(
-            provider, requested_mode=resolved_mode
+            normalized_provider, requested_mode=mode
         )
-    else:
-        if resolved_mode == "deep":
-            selected_model = os.getenv("OPENAI_MODEL_DEEP", "gpt-4o")
-        else:
-            selected_model = os.getenv("OPENAI_MODEL_FAST", "gpt-4o-mini")
+        return resolved_mode, selected_model
 
+    resolved_mode = (mode or os.getenv("SHADOW_TRADER_MODE", "fast")).lower()
+    env_value = os.getenv("OPENAI_MODEL_DEEP" if resolved_mode == "deep" else "OPENAI_MODEL_FAST")
+    default_model = "gpt-4o" if resolved_mode == "deep" else "gpt-4o-mini"
+    selected_model = env_value.strip() if env_value and env_value.strip() else default_model
     return resolved_mode, selected_model
 
 

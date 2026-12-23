@@ -53,7 +53,7 @@ test("compareSetups reports agent failure and derives fresh risk data for each s
     globalThis.fetch = originalFetch;
   });
 
-  globalThis.fetch = (async (input: string | URL | Request) => {
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     if (url.includes("finnhub.io/api/v1/quote")) {
       return new Response(
@@ -102,6 +102,7 @@ test("compareSetups reports agent failure and derives fresh risk data for each s
       );
     }
     if (url.includes("/analyze/compare")) {
+      if (agentAvailable) assert.deepEqual(JSON.parse(String(init?.body)).targets, []);
       if (agentAvailable) return Response.json({
         consensus: { modelsCompared: 2 },
         comparisons: ["BREAKOUT", "PULLBACK"].map(setupType => ({

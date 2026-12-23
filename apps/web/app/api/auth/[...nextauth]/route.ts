@@ -1,2 +1,5 @@
 import { handlers } from "@/auth";
-export const { GET, POST } = handlers;
+import { wrapAuthHandler } from "@/authRecovery";
+
+export const GET = wrapAuthHandler(handlers.GET);
+export const POST = wrapAuthHandler(handlers.POST);

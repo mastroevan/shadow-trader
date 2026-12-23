@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { backtestRunBodySchema } from '../utils/validation';
 import {
   BacktestValidationError,
   computeVwapSeries,
@@ -324,7 +325,7 @@ test('runBacktest calculates Sortino downside deviation over total N observation
 
   assert.equal(result.sortinoRatio, expectedSortino);
   assert.equal(result.maxDrawdown, Number(Math.abs(result.trades[1].pnl).toFixed(2)));
-  assert.ok(result.sharpeRatio > 0);
+  assert.ok(result.sharpeRatio !== null && result.sharpeRatio > 0);
 });
 
 test('runBacktest supports VWAP_PULLBACK and MEAN_REVERSION with explicit allowSynthetic', async () => {
@@ -396,4 +397,289 @@ test('demo timestamps and count match the advertised timeframe', async () => {
   assert.equal(demo.timeframe, '1d');
   assert.equal(demo.candleCount, 60);
   assert.equal(Date.parse(demo.lastCandleAt) - Date.parse(demo.firstCandleAt), 59 * 86400000);
+});
+
+test('TASK-PRE-04: configurable initialCapital scales sizing, P&L, equity curve, and rejects invalid boundaries', async () => {
+  const candles: MarketCandle[] = Array.from({ length: 20 }, (_, i) =>
+    makeDailyBar(i, 100, 102, 98, 100, 100_000)
+  );
+  candles.push(makeDailyBar(20, 101, 106, 101, 105, 200_000)); // entry 105, stop 98, risk 7, tp 119
+  for (let i = 21; i < 31; i++) {
+    candles.push(makeDailyBar(i, 106, 120, 105, 118, 100_000)); // hits TP 119 (+14/sh)
+  }
+
+  for (const capital of [500, 1_000, 10_000, 25_000, 100_000, 1_250.75, 100, 100_000_000]) {
+    const res = await runBacktest({
+      symbol: 'NVDA',
+      strategy: 'BREAKOUT_MOMENTUM',
+      initialCapital: capital,
+      riskPerTradePercent: 1.0,
+      minRiskReward: 2.0,
+      candles,
+    });
+    assert.equal(res.initialCapital, capital);
+    assert.equal(res.equityCurve[0].equity, Number(capital.toFixed(2)));
+    const expectedQty = Math.floor(Math.min((capital * 0.01) / 7, capital / 105));
+    if (expectedQty > 0) {
+      assert.equal(res.totalTrades, 1);
+      assert.equal(res.trades[0].quantity, expectedQty);
+      assert.equal(res.endingCapital, Number((capital + expectedQty * 14).toFixed(2)));
+    } else {
+      assert.equal(res.totalTrades, 0);
+      assert.equal(res.diagnostics.primaryReason, 'INSUFFICIENT_CAPITAL');
+      assert.equal(res.diagnostics.insufficientCapitalRejections, 1);
+    }
+  }
+
+  // Omitted initialCapital defaults to $10,000
+  const defaultRes = await runBacktest({ symbol: 'NVDA', strategy: 'BREAKOUT_MOMENTUM', candles });
+  assert.equal(defaultRes.initialCapital, 10_000);
+
+  // Invalid values rejected cleanly with 400 INVALID_INITIAL_CAPITAL
+  for (const bad of [0, -1, 99.99, 100_000_001, Number.NaN, Number.POSITIVE_INFINITY, 'abc' as unknown as number]) {
+    await assert.rejects(
+      () => runBacktest({ symbol: 'NVDA', initialCapital: bad, candles }),
+      (error: unknown) =>
+        error instanceof BacktestValidationError &&
+        error.statusCode === 400 &&
+        error.code === 'INVALID_INITIAL_CAPITAL'
+    );
+  }
+});
+
+test('TASK-PRE-05 & PRE-07: supports 30/60/90/180/365d & custom lookbacks, Coinbase pagination, Yahoo exchange & partial coverage', async (t) => {
+  // 1. Coinbase 365d daily uses 2 bounded pages (300 + 65) and attributes Coinbase Exchange
+  let coinbasePages = 0;
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('api.exchange.coinbase.com')) {
+      coinbasePages += 1;
+      const params = new URL(url).searchParams;
+      const start = Date.parse(params.get('start')!) / 1000;
+      const end = Date.parse(params.get('end')!) / 1000;
+      const gran = Number(params.get('granularity'));
+      const count = Math.round((end - start) / gran);
+      return Response.json(
+        Array.from({ length: count }, (_, i) => [start + i * gran, 60000, 62000, 61000, 61500, 500])
+      );
+    }
+    if (url.includes('query1.finance.yahoo.com')) {
+      const parsed = new URL(url);
+      const p1 = Number(parsed.searchParams.get('period1'));
+      const p2 = Number(parsed.searchParams.get('period2'));
+      const days = Math.round((p2 - p1) / 86400);
+      // Simulate realistic US stock trading sessions (~42 bars for 60d; intentionally partial 45 bars for 365d)
+      const bars = days >= 300 ? 45 : Math.max(32, Math.round(days * (252 / 365)));
+      const timestamps = Array.from({ length: bars }, (_, i) => p1 + i * Math.floor((days * 86400) / Math.max(bars, 1)));
+      // Inject a duplicate timestamp to verify deduplication
+      timestamps.push(timestamps[timestamps.length - 1]);
+      return Response.json({
+        chart: {
+          result: [
+            {
+              meta: { exchangeName: 'NMS' },
+              timestamp: timestamps,
+              indicators: {
+                quote: [
+                  {
+                    open: timestamps.map(() => 125),
+                    high: timestamps.map(() => 128),
+                    low: timestamps.map(() => 123),
+                    close: timestamps.map(() => 126),
+                    volume: timestamps.map(() => 1_000_000),
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      });
+    }
+    return new Response('unexpected', { status: 404 });
+  });
+
+  const btc365 = await runBacktest({ symbol: 'BTC/USD', lookbackDays: 365 });
+  assert.equal(coinbasePages, 2, '365d daily Coinbase history should take exactly 2 bounded pages');
+  assert.equal(btc365.timeframe, '1d');
+  assert.equal(btc365.candleCount, 365);
+  assert.equal(btc365.dataProvider, 'coinbase-exchange');
+  assert.equal(btc365.dataProviderLabel, 'Coinbase Exchange');
+  assert.equal(btc365.exchange, 'Coinbase Exchange');
+  assert.equal(btc365.coverage.isPartialCoverage, false);
+
+  coinbasePages = 0;
+  const btc180 = await runBacktest({ symbol: 'BTC/USD', lookbackDays: 180 });
+  assert.equal(coinbasePages, 1);
+  assert.equal(btc180.candleCount, 180);
+
+  // Stock 60d with ~41 trading sessions is NOT falsely flagged as partial (weekends/holidays)
+  const nvda60 = await runBacktest({ symbol: 'NVDA', lookbackDays: 60 });
+  assert.equal(nvda60.dataProvider, 'yahoo-chart-api');
+  assert.equal(nvda60.dataProviderLabel, 'Yahoo Finance Chart API');
+  assert.equal(nvda60.exchange, 'NASDAQ');
+  assert.equal(nvda60.coverage.isPartialCoverage, false);
+  assert.match(nvda60.coverage.coverageNote, /Estimated trading-session/i);
+
+  // Stock 365d returning only 45 bars IS explicitly flagged as partial coverage
+  const nvda365Partial = await runBacktest({ symbol: 'NVDA', lookbackDays: 365 });
+  assert.equal(nvda365Partial.candleCount, 45, 'duplicate timestamp should be deduplicated');
+  assert.equal(nvda365Partial.coverage.isPartialCoverage, true);
+  assert.match(nvda365Partial.coverage.coverageNote, /Partial historical coverage/i);
+
+  // Custom lookback within 7..365 works
+  const nvda120 = await runBacktest({ symbol: 'NVDA', lookbackDays: 120 });
+  assert.equal(nvda120.lookbackDays, 120);
+  assert.equal(nvda120.timeframe, '1d');
+});
+
+test('TASK-PRE-05: Yahoo provider error fails explicitly without silent synthetic substitution', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('rate limited', { status: 429 }));
+  await assert.rejects(
+    () => runBacktest({ symbol: 'NVDA', lookbackDays: 180 }),
+    (error: unknown) =>
+      error instanceof BacktestValidationError &&
+      error.statusCode === 422 &&
+      error.code === 'INSUFFICIENT_MARKET_DATA' &&
+      /429/.test(error.message)
+  );
+});
+
+test('TASK-PRE-06: explains zero-trade backtests accurately for all three strategies', async () => {
+  // 42 flat bars in [99..101] with uniform volume -> 20 warm-up, 21 eligible entry bars, 0 signals for BREAKOUT_MOMENTUM and MEAN_REVERSION
+  const flat42 = Array.from({ length: 42 }, (_, i) =>
+    makeDailyBar(i, 100, 101, 99, 100, 100_000)
+  );
+
+  const breakout = await runBacktest({ symbol: 'NVDA', strategy: 'BREAKOUT_MOMENTUM', lookbackDays: 60, candles: flat42 });
+  assert.equal(breakout.totalTrades, 0);
+  assert.equal(breakout.diagnostics.candleCount, 42);
+  assert.equal(breakout.diagnostics.warmupBars, 20);
+  assert.equal(breakout.diagnostics.eligibleEntryBars, 21);
+  assert.equal(breakout.diagnostics.primaryReason, 'STRATEGY_CONDITIONS_UNMET');
+  assert.equal(breakout.diagnostics.failedConditions[0].passedBars, 0);
+  assert.equal(breakout.diagnostics.failedConditions[0].failedBars, 21);
+  assert.ok(breakout.diagnostics.suggestions.length > 0);
+
+  // Bearish candles with close <= open -> 0 VWAP pullback triggers
+  const bearish42 = Array.from({ length: 42 }, (_, i) =>
+    makeDailyBar(i, 101, 101.5, 99.5, 100, 100_000)
+  );
+  const vwap = await runBacktest({ symbol: 'NVDA', strategy: 'VWAP_PULLBACK', lookbackDays: 60, candles: bearish42 });
+  assert.equal(vwap.totalTrades, 0);
+  assert.equal(vwap.diagnostics.eligibleEntryBars, 21);
+  assert.equal(vwap.diagnostics.primaryReason, 'STRATEGY_CONDITIONS_UNMET');
+  assert.equal(vwap.diagnostics.failedConditions.find((c) => c.code === 'VWAP_BULLISH_CANDLE')?.passedBars, 0);
+
+  // Gentle linear uptrend with tight volatility -> close never drops below SMA20 - 2*stdDev
+  const uptrend42 = Array.from({ length: 42 }, (_, i) =>
+    makeDailyBar(i, 100 + i, 101 + i, 99.5 + i, 100.5 + i, 100_000)
+  );
+  const meanRev = await runBacktest({ symbol: 'NVDA', strategy: 'MEAN_REVERSION', lookbackDays: 60, candles: uptrend42 });
+  assert.equal(meanRev.totalTrades, 0);
+  assert.equal(meanRev.diagnostics.eligibleEntryBars, 21);
+  assert.equal(meanRev.diagnostics.primaryReason, 'STRATEGY_CONDITIONS_UNMET');
+  assert.equal(meanRev.diagnostics.failedConditions[0].code, 'MEAN_REVERSION_LOWER_BAND');
+  assert.equal(meanRev.diagnostics.failedConditions[0].passedBars, 0);
+});
+
+test('TASK-PRE-07 & PRE-08: NVDA Mean Reversion reference scenario (39 shares, -$97.91, $9,902.09) and undefined vs zero metrics', async () => {
+  // 20 warm-up bars around $130 (tight stdDev), then bar 20 closes at $125.53 (<= lowerBand)
+  // Stop = 125.53 * 0.98 = 123.0194 -> risk/sh = 2.5106 -> $100 / 2.5106 = 39 shares!
+  // Bar 21 hits stop at 123.0194 (displayed 123.02) -> P&L = -97.9134 -> -$97.91 -> ending $9,902.09!
+  const candles: MarketCandle[] = Array.from({ length: 20 }, (_, i) =>
+    makeDailyBar(i, 130, 130.5, 129.5, 130 + (i % 2 === 0 ? 0.2 : -0.2), 100_000)
+  );
+  candles.push(makeDailyBar(20, 129, 129.2, 125.4, 125.53, 150_000));
+  candles.push(makeDailyBar(21, 125.0, 125.5, 122.5, 123.0, 150_000));
+  for (let i = 22; i < 35; i++) {
+    candles.push(makeDailyBar(i, 129.5, 130.5, 129.0, 130.0, 100_000));
+  }
+
+  const nvdaLoss = await runBacktest({
+    symbol: 'NVDA',
+    strategy: 'MEAN_REVERSION',
+    initialCapital: 10_000,
+    riskPerTradePercent: 1.0,
+    candles,
+  });
+
+  assert.equal(nvdaLoss.totalTrades, 1);
+  assert.equal(nvdaLoss.trades[0].quantity, 39);
+  assert.equal(nvdaLoss.trades[0].entryPrice, 125.53);
+  assert.equal(nvdaLoss.trades[0].exitPrice, 123.02);
+  assert.equal(nvdaLoss.trades[0].pnl, -97.91);
+  assert.equal(nvdaLoss.endingCapital, 9_902.09);
+  assert.equal(nvdaLoss.netProfit, -97.91);
+  // Single losing trade: legitimate zeros vs undefined ratios
+  assert.equal(nvdaLoss.winRate, 0);
+  assert.equal(nvdaLoss.profitFactor, 0);
+  assert.equal(nvdaLoss.averageWin, null);
+  assert.equal(nvdaLoss.averageLoss, -97.91);
+  assert.equal(nvdaLoss.sharpeRatio, null);
+  assert.equal(nvdaLoss.sortinoRatio, null);
+
+  // Zero trades -> all trade-derived ratios undefined (null), drawdown is legitimate 0
+  const zeroTrades = await runBacktest({
+    symbol: 'NVDA',
+    strategy: 'BREAKOUT_MOMENTUM',
+    candles: Array.from({ length: 35 }, (_, i) => makeDailyBar(i, 100, 101, 99, 100, 100_000)),
+  });
+  assert.equal(zeroTrades.winRate, null);
+  assert.equal(zeroTrades.profitFactor, null);
+  assert.equal(zeroTrades.sharpeRatio, null);
+  assert.equal(zeroTrades.sortinoRatio, null);
+  assert.equal(zeroTrades.averageWin, null);
+  assert.equal(zeroTrades.averageLoss, null);
+  assert.equal(zeroTrades.averageHoldingBars, null);
+  assert.equal(zeroTrades.maxDrawdown, 0);
+
+  // Multiple winning trades with 0 losses -> profitFactor and sortinoRatio are null (no downside deviation)
+  const twoWins: MarketCandle[] = Array.from({ length: 20 }, (_, i) =>
+    makeDailyBar(i, 100, 102, 98, 100, 100_000)
+  );
+  twoWins.push(makeDailyBar(20, 101, 106, 101, 105, 200_000));
+  twoWins.push(makeDailyBar(21, 106, 120, 105, 118, 100_000));
+  for (let i = 22; i < 42; i++) {
+    twoWins.push(makeDailyBar(i, 100, 102, 98, 100, 100_000));
+  }
+  twoWins.push(makeDailyBar(42, 101, 106, 101, 105, 200_000));
+  twoWins.push(makeDailyBar(43, 106, 120, 105, 118, 100_000));
+
+  const allWins = await runBacktest({
+    symbol: 'NVDA',
+    strategy: 'BREAKOUT_MOMENTUM',
+    initialCapital: 10_000,
+    candles: twoWins,
+  });
+  assert.equal(allWins.totalTrades, 2);
+  assert.equal(allWins.wins, 2);
+  assert.equal(allWins.losses, 0);
+  assert.equal(allWins.winRate, 100);
+  assert.equal(allWins.profitFactor, null);
+  assert.equal(allWins.sortinoRatio, null);
+  assert.equal(allWins.averageLoss, null);
+});
+
+test('API and service reject fractional days and sub-cent capital before fetching', async () => {
+  for (const input of [{ lookbackDays: 60.4 }, { initialCapital: 1000.123 }]) {
+    const request = { symbol: 'NVDA', ...input };
+    assert.equal(backtestRunBodySchema.safeParse(request).success, false);
+    await assert.rejects(runBacktest(request), /whole days|decimal places/);
+  }
+  assert.ok(backtestRunBodySchema.safeParse({ symbol: 'NVDA', initialCapital: 100.01, lookbackDays: 7 }).success);
+});
+
+test('missing seven weekdays inside a 60-day history flags partial coverage', async (t) => {
+  t.mock.method(globalThis, 'fetch', async (input: string) => {
+    const start = Number(new URL(String(input)).searchParams.get('period1'));
+    const timestamp = Array.from({ length: 60 }, (_, i) => start + 86400 * i)
+      .filter(sec => ![0, 6].includes(new Date(sec * 1000).getUTCDay()))
+      .filter((_, i) => i < 12 || i > 18);
+    const q = (value: number) => timestamp.map(() => value);
+    const quote = [{ open: q(10), close: q(11), low: q(9), high: q(12), volume: q(300) }];
+    return Response.json({ chart: { result: [{ timestamp, indicators: { quote } }] } });
+  });
+  const result = await runBacktest({ symbol: 'NVDA', lookbackDays: 60 });
+  assert.ok(result.coverage.isPartialCoverage);
+  assert.match(result.coverage.coverageNote, /Partial historical coverage/);
 });

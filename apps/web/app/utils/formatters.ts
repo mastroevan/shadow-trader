@@ -8,33 +8,129 @@ export function titleCase(value: string): string {
 }
 
 export function formatCurrency(value?: number | null): string {
-  if (typeof value !== 'number' || Number.isNaN(value)) return 'N/A';
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 'N/A';
+  const normalized = Object.is(value, -0) ? 0 : value;
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency: 'USD',
     maximumFractionDigits: 2,
-  }).format(value);
+  }).format(normalized);
+}
+
+export function formatSignedCurrency(value?: number | null): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 'N/A';
+  const normalized = Object.is(value, -0) ? 0 : value;
+  const formatted = formatCurrency(Math.abs(normalized));
+  if (normalized > 0) return `+${formatted}`;
+  if (normalized < 0) return `-${formatted}`;
+  return formatted;
 }
 
 export function compactCurrency(value?: number | null): string {
-  if (typeof value !== 'number' || Number.isNaN(value)) return 'N/A';
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 'N/A';
+  const normalized = Object.is(value, -0) ? 0 : value;
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency: 'USD',
     notation: 'compact',
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
-  }).format(value);
+  }).format(normalized);
 }
 
 export function formatPercent(value?: number | null): string {
-  if (typeof value !== 'number' || Number.isNaN(value)) return 'N/A';
-  return `${(value * 100).toFixed(2)}%`;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 'N/A';
+  const normalized = Object.is(value, -0) ? 0 : value;
+  return `${(normalized * 100).toFixed(2)}%`;
+}
+
+export function formatPercentValue(value?: number | null, digits = 1): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 'N/A';
+  const normalized = Object.is(value, -0) ? 0 : value;
+  return `${normalized.toFixed(digits)}%`;
+}
+
+export function formatSignedPercentValue(value?: number | null, digits = 2): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 'N/A';
+  const normalized = Object.is(value, -0) ? 0 : value;
+  const prefix = normalized > 0 ? '+' : '';
+  return `${prefix}${normalized.toFixed(digits)}%`;
+}
+
+export function formatMetricRatio(value?: number | null, suffix = ''): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 'N/A';
+  const normalized = Object.is(value, -0) ? 0 : value;
+  return `${normalized.toFixed(2)}${suffix}`;
+}
+
+export function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count} ${Math.abs(count) === 1 ? singular : plural}`;
+}
+
+export function formatTradeQuantity(quantity?: number | null, assetClass?: string): string {
+  if (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity <= 0) return 'N/A';
+  if (assetClass === 'crypto') {
+    const formatted = Number(quantity.toFixed(4)).toString();
+    return `${formatted} units`;
+  }
+  const formatted = Number.isInteger(quantity)
+    ? quantity.toLocaleString('en-US')
+    : Number(quantity.toFixed(4)).toString();
+  return `${formatted} ${Math.abs(quantity) === 1 ? 'share' : 'shares'}`;
+}
+
+export type EquityPerformanceTone = {
+  direction: 'positive' | 'negative' | 'flat';
+  label: 'Positive' | 'Negative' | 'Flat';
+  stroke: string;
+  fill: string;
+  textClass: string;
+  badgeClass: string;
+};
+
+export function getEquityPerformanceTone(delta?: number | null): EquityPerformanceTone {
+  const value = typeof delta === 'number' && Number.isFinite(delta) ? delta : 0;
+  if (value > 0) {
+    return {
+      direction: 'positive',
+      label: 'Positive',
+      stroke: '#059669',
+      fill: '#10b981',
+      textClass: 'text-emerald-700 dark:text-emerald-400',
+      badgeClass:
+        'border border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
+    };
+  }
+  if (value < 0) {
+    return {
+      direction: 'negative',
+      label: 'Negative',
+      stroke: '#dc2626',
+      fill: '#ef4444',
+      textClass: 'text-red-700 dark:text-red-400',
+      badgeClass:
+        'border border-red-300 bg-red-50 text-red-800 dark:border-red-800 dark:bg-red-950/60 dark:text-red-300',
+    };
+  }
+  return {
+    direction: 'flat',
+    label: 'Flat',
+    stroke: '#71717a',
+    fill: '#a1a1aa',
+    textClass: 'text-zinc-700 dark:text-zinc-300',
+    badgeClass:
+      'border border-zinc-300 bg-zinc-100 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300',
+  };
 }
 
 export function formatNumber(value?: number | null): string {
-  if (typeof value !== 'number' || Number.isNaN(value)) return 'N/A';
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 'N/A';
   return value.toFixed(2);
+}
+
+export function formatRiskReward(value?: number | null): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 'N/A';
+  return `${value.toFixed(2)}:1`;
 }
 
 export function formatCandleTime(timestamp: number): string {

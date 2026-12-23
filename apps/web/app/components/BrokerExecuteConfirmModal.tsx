@@ -5,7 +5,7 @@ import { AlertTriangle, ShieldCheck, X } from 'lucide-react';
 import { BrokerConfirmation, BrokerPreview, SavedWatchlistEntry } from '../types';
 import { API_BASE_URL } from '../constants';
 import { apiFetch, parseJsonSafe } from '../utils/api';
-import { formatNumber } from '../utils/formatters';
+import { formatRiskReward } from '../utils/formatters';
 import { MiniStat } from './ui/MiniStat';
 import { Modal } from './ui/Modal';
 
@@ -155,7 +155,7 @@ export function BrokerExecuteConfirmModalContent({
           <MiniStat wrap label="Entry" value={`$${entryPrice}`} />
           <MiniStat wrap label="Stop Loss" value={`$${stopLoss}`} />
           <MiniStat wrap label="Take Profit" value={`$${takeProfit}`} />
-          <MiniStat wrap label="Risk/Reward" value={formatNumber(preview.riskRewardRatio)} />
+          <MiniStat wrap label="Risk/Reward" value={formatRiskReward(preview.riskRewardRatio)} />
         </div>
 
         <label className="mt-4 grid gap-1.5 text-xs font-bold uppercase text-zinc-600 dark:text-zinc-300">

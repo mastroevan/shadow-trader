@@ -3,6 +3,7 @@ import {
   getFinnhubQuote,
   getTechnicalIndicators,
   getYahooHistoricalCandles,
+  getYahooHistoricalCandlesWithMeta,
   getYahooIntradayCandles,
 } from "../finnhub";
 import {
@@ -60,6 +61,37 @@ export async function getMarketSnapshot(instrument: Instrument, signal?: AbortSi
     news,
     technicals,
   };
+}
+
+export type HistoricalCandlesWithMeta = {
+  candles: MarketCandle[];
+  provider: "coinbase-exchange" | "yahoo-chart-api";
+  providerLabel: string;
+  exchange: string;
+  retrievedAt: string;
+};
+
+export async function getHistoricalCandlesWithMeta(
+  instrument: Instrument,
+  lookbackDays: number,
+  timeframe: Timeframe = "1d"
+): Promise<HistoricalCandlesWithMeta> {
+  if (instrument.assetClass === "crypto") {
+    const candles = await getCryptoHistoricalCandles(instrument, lookbackDays, timeframe);
+    const rawExchange = instrument.exchange?.trim();
+    const exchange =
+      !rawExchange || rawExchange.toLowerCase() === "coinbase"
+        ? "Coinbase Exchange"
+        : rawExchange;
+    return {
+      candles,
+      provider: "coinbase-exchange",
+      providerLabel: "Coinbase Exchange",
+      exchange,
+      retrievedAt: new Date().toISOString(),
+    };
+  }
+  return getYahooHistoricalCandlesWithMeta(instrument.symbol, lookbackDays, timeframe);
 }
 
 export async function getHistoricalCandles(

@@ -21,6 +21,7 @@ import {
   type TradeGateEvaluation,
 } from "./tradeGatekeeper";
 import { parseFirstPriceLevel } from "../utils/priceLevels";
+import { calculateAuthoritativeRiskReward, type RiskRewardMetrics } from "../utils/riskReward";
 import { safeParseJsonPayload } from "../utils/safePayload";
 import { getCanonicalSymbolVariants } from "../utils/symbols";
 import { tradeRiskConfig } from "./tradeRiskConfig";
@@ -59,6 +60,7 @@ export type WatchlistEntry = {
   stopLoss?: number | null;
   takeProfit?: number | null;
   riskRewardRatio?: number | null;
+  riskRewardMetrics?: RiskRewardMetrics | null;
   volumeConfirmation?: boolean | null;
   volumeRatio?: number | null;
   trendStrength?: number | null;
@@ -461,7 +463,8 @@ export async function upsertWatchlistEntry(
         plannedEntryPrice: input.entryPrice ?? null,
         stopLoss,
         takeProfit,
-        riskRewardRatio: gate.calculated.riskRewardRatio,
+        riskRewardRatio: gate.calculated.riskRewardMetrics?.status === "VALID" ? gate.calculated.riskRewardRatio : null,
+        riskRewardMetrics: gate.calculated.riskRewardMetrics ?? null,
         positionSize: gate.calculated.positionSize,
         maxDollarRisk: gate.calculated.maxDollarRisk,
         riskPerShare: gate.calculated.riskPerShare,
@@ -488,7 +491,8 @@ export async function upsertWatchlistEntry(
         plannedEntryPrice: input.entryPrice ?? null,
         stopLoss,
         takeProfit,
-        riskRewardRatio: gate.calculated.riskRewardRatio,
+        riskRewardRatio: gate.calculated.riskRewardMetrics?.status === "VALID" ? gate.calculated.riskRewardRatio : null,
+        riskRewardMetrics: gate.calculated.riskRewardMetrics ?? null,
         positionSize: gate.calculated.positionSize,
         maxDollarRisk: gate.calculated.maxDollarRisk,
         riskPerShare: gate.calculated.riskPerShare,
@@ -630,7 +634,8 @@ export function validatePaperTradeTransition(
       entryPrice,
       stopLoss,
       takeProfit,
-      riskRewardRatio: evaluation.calculated.riskRewardRatio,
+      riskRewardRatio: evaluation.calculated.riskRewardMetrics?.status === "VALID" ? evaluation.calculated.riskRewardRatio : null,
+      riskRewardMetrics: evaluation.calculated.riskRewardMetrics ?? null,
       positionSize: evaluation.calculated.positionSize,
       maxDollarRisk: evaluation.calculated.maxDollarRisk,
       riskPerShare: evaluation.calculated.riskPerShare,
@@ -842,7 +847,8 @@ export async function markWatchlistEntryPendingConfirmation(
     currentPrice: entryPrice,
     stopLoss,
     takeProfit,
-    riskRewardRatio: gate.calculated.riskRewardRatio,
+    riskRewardRatio: gate.calculated.riskRewardMetrics?.status === "VALID" ? gate.calculated.riskRewardRatio : null,
+    riskRewardMetrics: gate.calculated.riskRewardMetrics ?? null,
     positionSize: gate.calculated.positionSize,
     maxDollarRisk: gate.calculated.maxDollarRisk,
     riskPerShare: gate.calculated.riskPerShare,
@@ -915,7 +921,8 @@ export async function evaluateWatchlistRiskGate(
     entryPrice,
     stopLoss,
     takeProfit,
-    riskRewardRatio: evaluation.calculated.riskRewardRatio,
+    riskRewardRatio: evaluation.calculated.riskRewardMetrics?.status === "VALID" ? evaluation.calculated.riskRewardRatio : null,
+    riskRewardMetrics: evaluation.calculated.riskRewardMetrics ?? null,
     positionSize: evaluation.calculated.positionSize,
     maxDollarRisk: evaluation.calculated.maxDollarRisk,
     riskPerShare: evaluation.calculated.riskPerShare,
@@ -958,12 +965,22 @@ export async function skipPendingWatchlistConfirmation(id: string): Promise<Watc
   if (row.status !== "Triggered Review" && row.status !== "Pending Confirmation") return null;
 
   const current = normalizeStoredEntry(requirePayload<WatchlistEntry>(row, "WATCHLIST"));
+  const restoredEntryPrice = current.plannedEntryPrice ?? null;
+  const restoredMetrics = calculateAuthoritativeRiskReward({
+    direction: current.direction,
+    entryPrice: restoredEntryPrice ?? current.startPrice,
+    entrySource: restoredEntryPrice !== null ? "explicit" : "quote",
+    stopLoss: current.stopLoss ?? parseFirstPriceLevel(current.stopLossTrigger),
+    takeProfit: current.takeProfit ?? parseFirstPriceLevel(current.takeProfitTrigger),
+  });
   const now = new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1)).toISOString();
   const nextEntry: WatchlistEntry = {
     ...current,
     status: "Watching",
-    entryPrice: current.plannedEntryPrice ?? null,
+    entryPrice: restoredEntryPrice,
     currentPrice: null,
+    riskRewardRatio: restoredMetrics.status === "VALID" ? restoredMetrics.ratio : null,
+    riskRewardMetrics: restoredMetrics,
     positionSize: null,
     gateStatus: undefined,
     gateReasons: [],
@@ -1020,12 +1037,21 @@ export async function updatePaperTradeEntry(
     ? stopLossHitNow
     : current.stopLossHit || stopLossHitNow;
   const now = new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1)).toISOString();
+  const recalculatedMetrics = calculateAuthoritativeRiskReward({
+    direction: current.direction,
+    entryPrice: current.entryPrice,
+    entrySource: "explicit",
+    stopLoss: nextStopLoss,
+    takeProfit: nextTakeProfit,
+  });
   const nextTrade = withPaperTradeProfit({
     ...current,
     currentPrice: nextPrice,
     notes: input.notes ?? current.notes,
     stopLoss: nextStopLoss,
     takeProfit: nextTakeProfit,
+    riskRewardRatio: recalculatedMetrics.status === "VALID" ? recalculatedMetrics.ratio : null,
+    riskRewardMetrics: recalculatedMetrics,
     stopLossHit: resolvedStopLossHit,
     stopLossHitAt: resolvedStopLossHit ? (current.stopLossHitAt ?? now) : undefined,
     updatedAt: now,
@@ -1130,7 +1156,7 @@ export async function closeTradeEntry(
     : undefined;
 
   const ledgerEntry: LedgerEntry = {
-    ...trade,
+    ...withBrokerRiskReward(trade),
     ledgerId: randomUUID(),
     recordType: "Closed Trade",
     exitDate: closedAt,
@@ -1348,11 +1374,11 @@ function normalizeTradeEntry(entry: TradeEntry): TradeEntry {
 }
 
 function normalizeLedgerEntry(entry: LedgerEntry): LedgerEntry {
-  return {
+  return withBrokerRiskReward({
     ...entry,
     ...normalizeStoredEntry(entry),
     ledgerId: entry.ledgerId ?? randomUUID(),
-  };
+  });
 }
 
 export function dedupeActiveWatchlist(entries: WatchlistEntry[]) {
@@ -1409,11 +1435,29 @@ function normalizeNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+// The pre-order gate checklist is historical. Current metrics follow the broker fill.
+export function withBrokerRiskReward<T extends TradeEntry | LedgerEntry>(trade: T): T {
+  if (!trade.brokerOrderId && !trade.brokerProvider) return trade;
+  const metrics = calculateAuthoritativeRiskReward({
+    direction: trade.direction,
+    entryPrice: trade.entryPrice,
+    entrySource: "explicit",
+    stopLoss: trade.stopLoss,
+    takeProfit: trade.takeProfit,
+    aiEstimate: trade.riskRewardMetrics?.aiEstimate,
+  });
+  return {
+    ...trade,
+    riskRewardMetrics: metrics,
+    riskRewardRatio: metrics.status === "VALID" ? metrics.ratio : null,
+  };
+}
+
 export function withPaperTradeProfit<T extends TradeEntry>(trade: T): T {
   const profit = calculatePaperTradeProfit(trade, trade.currentPrice);
 
   return {
-    ...trade,
+    ...withBrokerRiskReward(trade),
     currentProfitLoss: profit.profitLoss,
     currentProfitLossPercent: profit.profitLossPercent,
   };

@@ -2,7 +2,7 @@ import React from 'react';
 import { TrendingUp } from 'lucide-react';
 import { CARD_CLASS, INNER_CARD_CLASS } from '../constants';
 import { TradeEntry } from '../types';
-import { formatCurrency, formatDate, formatNumber, formatPercent } from '../utils/formatters';
+import { formatCurrency, formatDate, formatPercent, formatRiskReward } from '../utils/formatters';
 import { directionClass, watchlistStatusClass } from '../utils/tradeLogic';
 import { DisclosureBlock } from './ui/Blocks';
 import { EmptyState } from './ui/EmptyState';
@@ -162,7 +162,7 @@ export function TradeListCard({
               <div className="mt-4 grid gap-3 md:grid-cols-4">
                 <MiniStat label="Stop" value={formatCurrency(entry.stopLoss ?? undefined)} />
                 <MiniStat label="Target" value={formatCurrency(entry.takeProfit ?? undefined)} />
-                <MiniStat label="Risk/Reward" value={formatNumber(entry.riskRewardRatio)} />
+                <MiniStat label="Risk/Reward" value={formatRiskReward(entry.riskRewardRatio)} />
                 <MiniStat label="Max Risk" value={formatCurrency(entry.maxDollarRisk ?? undefined)} />
               </div>
 

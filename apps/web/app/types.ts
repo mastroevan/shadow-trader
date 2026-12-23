@@ -21,6 +21,40 @@ export type TradingThesis = {
   };
 };
 
+export type RiskRewardTargetMetric = {
+  targetPrice: number;
+  rewardDistance: number | null;
+  ratio: number | null;
+  formatted: string;
+  valid: boolean;
+};
+
+export type RiskRewardMetrics = {
+  status:
+    | 'VALID'
+    | 'MISSING_PARAMETERS'
+    | 'INVALID_DIRECTION'
+    | 'ZERO_RISK'
+    | 'INVALID_STOP'
+    | 'INVALID_TARGET';
+  direction: 'LONG' | 'SHORT' | null;
+  entryPrice: number | null;
+  entrySource: 'trigger' | 'explicit' | 'entryZone' | 'entryTrigger' | 'quote' | 'none';
+  entryRange: [number, number] | null;
+  stopLoss: number | null;
+  takeProfit: number | null;
+  riskDistance: number | null;
+  rewardDistance: number | null;
+  ratio: number | null;
+  minRatio: number | null;
+  maxRatio: number | null;
+  formatted: string;
+  targetRatios: RiskRewardTargetMetric[];
+  aiEstimate: string | null;
+  aiEstimateDiscrepancy: boolean;
+  reason?: string;
+};
+
 export type DayTradeSetup = {
   bias?: 'LONG' | 'SHORT' | 'NEUTRAL' | string;
   setupType?: 'BREAKOUT' | 'PULLBACK' | 'REVERSAL' | 'SCALP' | 'NO_TRADE' | string;
@@ -28,6 +62,8 @@ export type DayTradeSetup = {
   stopLoss?: string;
   takeProfit?: string;
   riskReward?: string;
+  aiRiskRewardEstimate?: string;
+  calculatedRiskReward?: RiskRewardMetrics;
   maxHoldTime?: string;
   warnings?: string[];
 };
@@ -143,6 +179,7 @@ export type AnalyzeResponse = {
     marketCondition?: string;
     triggerType?: string;
   };
+  riskRewardMetrics?: RiskRewardMetrics;
   quote?: Quote;
   candles?: Candle[];
   news?: NewsItem[];
@@ -199,6 +236,7 @@ export type SavedWatchlistEntry = {
   stopLoss?: number | null;
   takeProfit?: number | null;
   riskRewardRatio?: number | null;
+  riskRewardMetrics?: RiskRewardMetrics | null;
   volumeConfirmation?: boolean | null;
   volumeRatio?: number | null;
   trendStrength?: number | null;
@@ -304,9 +342,9 @@ export type EquityPoint = {
 export type TrustLedgerInsights = {
   totalWins: number;
   totalLosses: number;
-  winRate: number;
-  averageWin: number;
-  averageLoss: number;
+  winRate: number | null;
+  averageWin: number | null;
+  averageLoss: number | null;
   totalProfitLoss: number;
   lossCountByTriggerType: Record<string, number>;
   lossesMissingVolume: number;
@@ -314,13 +352,13 @@ export type TrustLedgerInsights = {
   lossCountByConfidenceBucket: Record<string, number>;
   // Advanced Portfolio Metrics
   cumulativePnlCurve: EquityPoint[];
-  sharpeRatio: number;
-  sortinoRatio: number;
+  sharpeRatio: number | null;
+  sortinoRatio: number | null;
   maxDrawdown: number;
   maxDrawdownPercent: number;
-  averageWinHoldingTimeMinutes: number;
-  averageLossHoldingTimeMinutes: number;
-  profitFactor: number;
+  averageWinHoldingTimeMinutes: number | null;
+  averageLossHoldingTimeMinutes: number | null;
+  profitFactor: number | null;
 };
 
 export type BacktestStrategy = 'BREAKOUT_MOMENTUM' | 'VWAP_PULLBACK' | 'MEAN_REVERSION';
@@ -350,15 +388,61 @@ export type BacktestEquityPoint = {
   drawdownPercent: number;
 };
 
+export type BacktestCoverage = {
+  requestedLookbackDays: number;
+  actualSpanDays: number;
+  expectedBars: number;
+  receivedBars: number;
+  completenessRatio: number;
+  isPartialCoverage: boolean;
+  coverageNote: string;
+};
+
+export type BacktestDiagnosticCondition = {
+  code: string;
+  label: string;
+  passedBars: number;
+  failedBars: number;
+  detail: string;
+};
+
+export type BacktestDiagnostics = {
+  candleCount: number;
+  warmupBars: number;
+  eligibleEntryBars: number;
+  opportunitiesEvaluated: number;
+  signalsTriggered: number;
+  tradesOpened: number;
+  insufficientCapitalRejections: number;
+  invalidRiskGeometryRejections: number;
+  primaryReason:
+    | 'TRADES_EXECUTED'
+    | 'INSUFFICIENT_ELIGIBLE_BARS'
+    | 'STRATEGY_CONDITIONS_UNMET'
+    | 'INSUFFICIENT_CAPITAL'
+    | 'INVALID_RISK_GEOMETRY';
+  summary: string;
+  failedConditions: BacktestDiagnosticCondition[];
+  suggestions: string[];
+};
+
 export type BacktestResult = {
   symbol: string;
+  assetClass?: 'stock' | 'crypto';
   dataSource: 'MARKET' | 'SYNTHETIC';
+  dataClassification?: 'HISTORICAL_MARKET_DATA' | 'SYNTHETIC_DEMO_DATA';
+  dataProvider?: 'yahoo-chart-api' | 'coinbase-exchange' | 'custom-candles' | 'synthetic-demo';
+  dataProviderLabel?: string;
+  exchange?: string;
+  retrievedAt?: string;
   timeframe?: string;
   strategy: BacktestStrategy;
   lookbackDays: number;
   candleCount: number;
   firstCandleAt: string;
   lastCandleAt: string;
+  coverage?: BacktestCoverage;
+  diagnostics?: BacktestDiagnostics;
   initialCapital: number;
   endingCapital: number;
   feePercent?: number;
@@ -368,15 +452,15 @@ export type BacktestResult = {
   totalTrades: number;
   wins: number;
   losses: number;
-  winRate: number;
-  profitFactor: number;
+  winRate: number | null;
+  profitFactor: number | null;
   maxDrawdown: number;
   maxDrawdownPercent: number;
-  sharpeRatio: number;
-  sortinoRatio: number;
-  averageWin: number;
-  averageLoss: number;
-  averageHoldingBars: number;
+  sharpeRatio: number | null;
+  sortinoRatio: number | null;
+  averageWin: number | null;
+  averageLoss: number | null;
+  averageHoldingBars: number | null;
   equityCurve: BacktestEquityPoint[];
   trades: BacktestTrade[];
 };
@@ -393,6 +477,7 @@ export type ModelComparisonItem = {
   model: string;
   success: boolean;
   riskFields?: AnalyzeResponse['riskFields'];
+  riskRewardMetrics?: RiskRewardMetrics;
   thesis?: TradingThesis;
   error?: string;
 };

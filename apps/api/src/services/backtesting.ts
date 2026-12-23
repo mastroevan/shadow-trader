@@ -1,6 +1,6 @@
 import type { MarketCandle as Candle, Timeframe } from '../types/market';
 import { isCryptoInstrument, isValidTickerFormat, resolveInstrument } from '../utils/symbols';
-import { getHistoricalCandles } from './marketSnapshot';
+import { getHistoricalCandlesWithMeta } from './marketSnapshot';
 
 export const BACKTEST_STRATEGIES = [
   'BREAKOUT_MOMENTUM',
@@ -10,8 +10,16 @@ export const BACKTEST_STRATEGIES = [
 
 export type BacktestStrategy = (typeof BACKTEST_STRATEGIES)[number];
 
+export const BACKTEST_INITIAL_CAPITAL_MIN = 100;
+export const BACKTEST_INITIAL_CAPITAL_MAX = 100_000_000;
+export const BACKTEST_INITIAL_CAPITAL_DEFAULT = 10_000;
+export const BACKTEST_LOOKBACK_DAYS_MIN = 7;
+export const BACKTEST_LOOKBACK_DAYS_MAX = 365;
+export const BACKTEST_LOOKBACK_DAYS_DEFAULT = 60;
+
 const ALLOWED_TIMEFRAMES = new Set<Timeframe>(['1m', '5m', '15m', '1h', '1d']);
 const MIN_BACKTEST_BARS = 30;
+const WARMUP_BARS = 20;
 
 export class BacktestValidationError extends Error {
   statusCode: number;
@@ -76,15 +84,67 @@ export type BacktestEquityPoint = {
   drawdownPercent: number;
 };
 
+export type BacktestCoverage = {
+  requestedLookbackDays: number;
+  actualSpanDays: number;
+  expectedBars: number;
+  receivedBars: number;
+  completenessRatio: number;
+  isPartialCoverage: boolean;
+  coverageNote: string;
+};
+
+export type BacktestDiagnosticCondition = {
+  code: string;
+  label: string;
+  passedBars: number;
+  failedBars: number;
+  detail: string;
+};
+
+export type BacktestDiagnostics = {
+  candleCount: number;
+  warmupBars: number;
+  eligibleEntryBars: number;
+  opportunitiesEvaluated: number;
+  signalsTriggered: number;
+  tradesOpened: number;
+  insufficientCapitalRejections: number;
+  invalidRiskGeometryRejections: number;
+  primaryReason:
+    | 'TRADES_EXECUTED'
+    | 'INSUFFICIENT_ELIGIBLE_BARS'
+    | 'STRATEGY_CONDITIONS_UNMET'
+    | 'INSUFFICIENT_CAPITAL'
+    | 'INVALID_RISK_GEOMETRY';
+  summary: string;
+  failedConditions: BacktestDiagnosticCondition[];
+  suggestions: string[];
+};
+
+export type BacktestDataProvider =
+  | 'yahoo-chart-api'
+  | 'coinbase-exchange'
+  | 'custom-candles'
+  | 'synthetic-demo';
+
 export type BacktestResult = {
   symbol: string;
+  assetClass: 'stock' | 'crypto';
   dataSource: 'MARKET' | 'SYNTHETIC';
+  dataClassification: 'HISTORICAL_MARKET_DATA' | 'SYNTHETIC_DEMO_DATA';
+  dataProvider: BacktestDataProvider;
+  dataProviderLabel: string;
+  exchange: string;
+  retrievedAt: string;
   timeframe: Timeframe;
   strategy: BacktestStrategy;
   lookbackDays: number;
   candleCount: number;
   firstCandleAt: string;
   lastCandleAt: string;
+  coverage: BacktestCoverage;
+  diagnostics: BacktestDiagnostics;
   initialCapital: number;
   endingCapital: number;
   feePercent: number;
@@ -94,15 +154,15 @@ export type BacktestResult = {
   totalTrades: number;
   wins: number;
   losses: number;
-  winRate: number;
-  profitFactor: number;
+  winRate: number | null;
+  profitFactor: number | null;
   maxDrawdown: number;
   maxDrawdownPercent: number;
-  sharpeRatio: number;
-  sortinoRatio: number;
-  averageWin: number;
-  averageLoss: number;
-  averageHoldingBars: number;
+  sharpeRatio: number | null;
+  sortinoRatio: number | null;
+  averageWin: number | null;
+  averageLoss: number | null;
+  averageHoldingBars: number | null;
   equityCurve: BacktestEquityPoint[];
   trades: BacktestTrade[];
 };
@@ -132,6 +192,9 @@ function parseFiniteParam(
     return defaultValue;
   }
   if (typeof value === 'boolean' || Array.isArray(value) || typeof value === 'object') {
+    throw new BacktestValidationError(400, code, `${fieldName} must be a finite number.`);
+  }
+  if (typeof value === 'string' && !value.trim()) {
     throw new BacktestValidationError(400, code, `${fieldName} must be a finite number.`);
   }
   const parsed = typeof value === 'number' ? value : Number(value);
@@ -167,7 +230,7 @@ function resolveStrategy(raw: unknown): BacktestStrategy {
   );
 }
 
-function resolveTimeframe(raw: unknown, lookbackDays: number): Timeframe {
+export function resolveBacktestTimeframe(raw: unknown, lookbackDays: number): Timeframe {
   if (raw === undefined || raw === null || raw === '') {
     return lookbackDays >= 45 ? '1d' : '1h';
   }
@@ -181,29 +244,39 @@ function resolveTimeframe(raw: unknown, lookbackDays: number): Timeframe {
   );
 }
 
-function normalizeCandles(rawCandles: Candle[]): Candle[] {
-  return rawCandles
-    .filter(
-      (c) =>
-        c &&
-        Number.isFinite(c.timestamp) &&
-        c.timestamp > 0 &&
-        Number.isFinite(c.open) &&
-        c.open > 0 &&
-        Number.isFinite(c.high) &&
-        c.high > 0 &&
-        Number.isFinite(c.low) &&
-        c.low > 0 &&
-        Number.isFinite(c.close) &&
-        c.close > 0 &&
-        Number.isFinite(c.volume) &&
-        c.volume >= 0
-    )
-    .map((c) => ({
+/**
+ * Validates OHLCV integrity, normalizes Unix timestamps to milliseconds,
+ * deduplicates identical timestamps (retaining the latest bar), and sorts ascending.
+ */
+export function normalizeCandles(rawCandles: Candle[]): Candle[] {
+  const byTimestamp = new Map<number, Candle>();
+  for (const c of rawCandles) {
+    if (
+      !c ||
+      !Number.isFinite(c.timestamp) ||
+      c.timestamp <= 0 ||
+      !Number.isFinite(c.open) ||
+      c.open <= 0 ||
+      !Number.isFinite(c.high) ||
+      c.high <= 0 ||
+      !Number.isFinite(c.low) ||
+      c.low <= 0 ||
+      !Number.isFinite(c.close) ||
+      c.close <= 0 ||
+      c.high < c.low ||
+      !Number.isFinite(c.volume) ||
+      c.volume < 0
+    ) {
+      continue;
+    }
+    const tsMs = normalizeTimestampMs(c.timestamp);
+    if (tsMs <= 0) continue;
+    byTimestamp.set(tsMs, {
       ...c,
-      timestamp: normalizeTimestampMs(c.timestamp),
-    }))
-    .sort((a, b) => a.timestamp - b.timestamp);
+      timestamp: tsMs,
+    });
+  }
+  return Array.from(byTimestamp.values()).sort((a, b) => a.timestamp - b.timestamp);
 }
 
 function isIntradaySeries(candles: Candle[]): boolean {
@@ -292,6 +365,84 @@ function roundPrice(value: number): number {
   return Number(value.toFixed(2));
 }
 
+function calculateCoverage(params: {
+  candles: Candle[];
+  lookbackDays: number;
+  timeframe: Timeframe;
+  isCrypto: boolean;
+  dataSource: 'MARKET' | 'SYNTHETIC';
+  isCustomFixture: boolean;
+}): BacktestCoverage {
+  const { candles, lookbackDays, timeframe, isCrypto, dataSource, isCustomFixture } = params;
+  const firstMs = candles[0].timestamp;
+  const lastMs = candles[candles.length - 1].timestamp;
+  const actualSpanDays = Number(Math.max(0, (lastMs - firstMs) / (24 * 60 * 60 * 1000)).toFixed(1));
+  const barSec = { '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '1d': 86400 }[timeframe];
+
+  let expectedBars: number;
+  if (isCrypto || dataSource === 'SYNTHETIC') {
+    expectedBars = Math.max(1, Math.round((lookbackDays * 86400) / barSec));
+  } else {
+    // US equities trade ~252 sessions per 365 calendar days (~6.5 regular hours/day).
+    const tradingDays = Math.max(1, lookbackDays * (252 / 365));
+    if (timeframe === '1d') {
+      expectedBars = Math.max(1, Math.round(tradingDays));
+    } else {
+      const regularSessionSec = 6.5 * 3600;
+      expectedBars = Math.max(1, Math.round(tradingDays * (regularSessionSec / barSec)));
+    }
+  }
+
+  const receivedBars = candles.length;
+  const completenessRatio = Number(Math.min(1, receivedBars / expectedBars).toFixed(2));
+
+  // Equity sessions are an estimate without an exchange calendar. Allow an
+  // isolated weekday holiday, but flag longer gaps and missing intraday bars.
+  const dayMs = 86_400_000;
+  const hasGap = candles.some(({ timestamp }, i) => {
+    if (!i) return false;
+    const previous = candles[i - 1].timestamp;
+    const elapsed = timestamp - previous;
+    if (isCrypto) return elapsed !== barSec * 1000;
+    const day = Math.floor(timestamp / dayMs);
+    const prior = Math.floor(previous / dayMs);
+    if (day === prior) return elapsed > barSec * 1000;
+    let missing = 0;
+    for (let d = prior + 1; d < day; d++) {
+      const weekday = new Date(d * dayMs).getUTCDay();
+      if (weekday >= 1 && weekday <= 5 && ++missing >= 2) return true;
+    }
+    return false;
+  });
+  const isPartialCoverage = !isCustomFixture && dataSource === 'MARKET' &&
+    (hasGap || (isCrypto
+      ? receivedBars < expectedBars
+      : receivedBars < expectedBars * 0.95 || actualSpanDays < lookbackDays - 5));
+
+  let coverageNote: string;
+  if (dataSource === 'SYNTHETIC') {
+    coverageNote = `Deterministic synthetic demo series (${receivedBars} ${timeframe} bars spanning ${actualSpanDays} days). Not historical market data.`;
+  } else if (isCustomFixture) {
+    coverageNote = `Supplied candle series (${receivedBars} ${timeframe} bars spanning ${actualSpanDays} days).`;
+  } else if (isPartialCoverage) {
+    coverageNote = `Partial historical coverage: provider returned ${receivedBars} of ~${expectedBars} expected ${timeframe} bars (${actualSpanDays}d span vs ${lookbackDays}d requested).`;
+  } else if (!isCrypto) {
+    coverageNote = `Estimated trading-session coverage for ${lookbackDays} calendar days (${receivedBars} ${timeframe} bars). Exchange holidays and session completeness are unverified.`;
+  } else {
+    coverageNote = `Complete 24/7 historical coverage (${receivedBars} ${timeframe} bars across ${lookbackDays} days).`;
+  }
+
+  return {
+    requestedLookbackDays: lookbackDays,
+    actualSpanDays,
+    expectedBars,
+    receivedBars,
+    completenessRatio,
+    isPartialCoverage,
+    coverageNote,
+  };
+}
+
 export async function runBacktest(request: BacktestRequest): Promise<BacktestResult> {
   const rawSymbol = String(request.symbol ?? '').trim();
   if (!rawSymbol) {
@@ -316,17 +467,20 @@ export async function runBacktest(request: BacktestRequest): Promise<BacktestRes
   }
 
   const strategy = resolveStrategy(request.strategy);
-  const lookbackDays = Math.round(
-    parseFiniteParam(request.lookbackDays, 60, 'lookbackDays', 'INVALID_LOOKBACK_DAYS', 7, 365)
+  const lookbackDays = parseFiniteParam(
+    request.lookbackDays, BACKTEST_LOOKBACK_DAYS_DEFAULT, 'lookbackDays',
+    'INVALID_LOOKBACK_DAYS', BACKTEST_LOOKBACK_DAYS_MIN, BACKTEST_LOOKBACK_DAYS_MAX
   );
+  if (!Number.isInteger(lookbackDays)) {
+    throw new BacktestValidationError(400, 'INVALID_LOOKBACK_DAYS', 'Use whole days for lookbackDays.');
+  }
   const initialCapital = parseFiniteParam(
-    request.initialCapital,
-    10_000,
-    'initialCapital',
-    'INVALID_INITIAL_CAPITAL',
-    100,
-    100_000_000
+    request.initialCapital, BACKTEST_INITIAL_CAPITAL_DEFAULT, 'initialCapital',
+    'INVALID_INITIAL_CAPITAL', BACKTEST_INITIAL_CAPITAL_MIN, BACKTEST_INITIAL_CAPITAL_MAX
   );
+  if (Number(initialCapital.toFixed(2)) !== initialCapital) {
+    throw new BacktestValidationError(400, 'INVALID_INITIAL_CAPITAL', 'Use at most two decimal places for initialCapital.');
+  }
   const riskPercent = parseFiniteParam(
     request.riskPerTradePercent,
     1.0,
@@ -360,28 +514,47 @@ export async function runBacktest(request: BacktestRequest): Promise<BacktestRes
     0,
     5
   );
-  let effectiveTimeframe = resolveTimeframe(request.timeframe, lookbackDays);
+  let effectiveTimeframe = resolveBacktestTimeframe(request.timeframe, lookbackDays);
   const allowSynthetic = request.allowSynthetic === true;
+  const isCrypto = isCryptoInstrument(instrument);
+  const isCustomFixture = Array.isArray(request.candles);
 
-  // 1. Obtain candle series
+  // 1. Obtain candle series with real provider provenance
   let candles: Candle[] = [];
   let dataSource: 'MARKET' | 'SYNTHETIC' = 'MARKET';
+  let dataProvider: BacktestDataProvider = isCrypto ? 'coinbase-exchange' : 'yahoo-chart-api';
+  let dataProviderLabel = isCrypto ? 'Coinbase Exchange' : 'Yahoo Finance Chart API';
+  let exchange = isCrypto ? instrument.exchange || 'Coinbase Exchange' : instrument.exchange || 'US Equity';
+  let retrievedAt = new Date().toISOString();
   let marketFetchError: string | null = null;
 
-  if (Array.isArray(request.candles)) {
-    candles = normalizeCandles(request.candles);
+  if (isCustomFixture) {
+    candles = normalizeCandles(request.candles!);
+    dataProvider = 'custom-candles';
+    dataProviderLabel = 'Supplied Historical Candles';
+    exchange = instrument.exchange || (isCrypto ? 'Coinbase Exchange' : 'US Equity');
+    retrievedAt = candles.length > 0 ? new Date(candles[candles.length - 1].timestamp).toISOString() : new Date().toISOString();
   } else {
     try {
-      const fetched = await getHistoricalCandles(instrument, lookbackDays, effectiveTimeframe);
-      candles = normalizeCandles(fetched);
+      const fetched = await getHistoricalCandlesWithMeta(instrument, lookbackDays, effectiveTimeframe);
+      candles = normalizeCandles(fetched.candles);
+      dataProvider = fetched.provider;
+      dataProviderLabel = fetched.providerLabel;
+      exchange = fetched.exchange;
+      retrievedAt = fetched.retrievedAt;
 
       // If daily bars produced fewer than 30 trading sessions on a short lookback and timeframe
       // was not explicitly locked to 1d, fall back to 1h market history before giving up.
       if (candles.length < MIN_BACKTEST_BARS && !request.timeframe && effectiveTimeframe === '1d') {
-        const hourly = normalizeCandles(await getHistoricalCandles(instrument, lookbackDays, '1h'));
-        if (hourly.length >= MIN_BACKTEST_BARS) {
-          candles = hourly;
+        const hourly = await getHistoricalCandlesWithMeta(instrument, lookbackDays, '1h');
+        const normalizedHourly = normalizeCandles(hourly.candles);
+        if (normalizedHourly.length >= MIN_BACKTEST_BARS) {
+          candles = normalizedHourly;
           effectiveTimeframe = '1h';
+          dataProvider = hourly.provider;
+          dataProviderLabel = hourly.providerLabel;
+          exchange = hourly.exchange;
+          retrievedAt = hourly.retrievedAt;
         }
       }
     } catch (error) {
@@ -407,11 +580,14 @@ export async function runBacktest(request: BacktestRequest): Promise<BacktestRes
       );
     }
     dataSource = 'SYNTHETIC';
+    dataProvider = 'synthetic-demo';
+    dataProviderLabel = 'Deterministic Synthetic Demo';
+    exchange = 'Simulated';
     candles = generateSyntheticCandles(symbol, lookbackDays, effectiveTimeframe);
+    retrievedAt = new Date(candles[candles.length - 1].timestamp).toISOString();
   }
 
-  // 2. Run simulation over candles
-  const isCrypto = isCryptoInstrument(instrument);
+  // 2. Run simulation over candles with diagnostic telemetry
   const vwapSeries = computeVwapSeries(candles);
 
   let currentCapital = initialCapital;
@@ -463,13 +639,30 @@ export async function runBacktest(request: BacktestRequest): Promise<BacktestRes
     direction: 'LONG' | 'SHORT';
   } | null = null;
 
+  // Real simulation diagnostic counters
+  let eligibleEntryBars = 0;
+  let signalsTriggered = 0;
+  let insufficientCapitalRejections = 0;
+  let invalidRiskGeometryRejections = 0;
+
+  // Strategy-specific condition counters
+  let breakoutPricePassed = 0;
+  let breakoutVolumePassed = 0;
+  let breakoutPricePassedVolumeFailed = 0;
+
+  let vwapTouchPassed = 0;
+  let vwapReclaimPassed = 0;
+  let vwapBullishCandlePassed = 0;
+
+  let meanRevBandTouchPassed = 0;
+
   const maxHoldBars = 30;
   const slippageRate = slippagePercent / 100;
   const feeRate = feePercent / 100;
 
-  for (let i = 20; i < candles.length; i++) {
+  for (let i = WARMUP_BARS; i < candles.length; i++) {
     const bar = candles[i];
-    const prevSlice = candles.slice(i - 20, i);
+    const prevSlice = candles.slice(i - WARMUP_BARS, i);
     const isLastBar = i === candles.length - 1;
     let closedOnThisBar = false;
 
@@ -543,6 +736,7 @@ export async function runBacktest(request: BacktestRequest): Promise<BacktestRes
       }
     } else if (currentCapital > 0 && !isLastBar) {
       // Check entry signal only when flat, solvent, and not on the final bar.
+      eligibleEntryBars += 1;
       const highestHigh = Math.max(...prevSlice.map((c) => c.high));
       const lowestLow = Math.min(...prevSlice.map((c) => c.low));
       const avgVolume = prevSlice.reduce((sum, c) => sum + c.volume, 0) / prevSlice.length;
@@ -558,8 +752,13 @@ export async function runBacktest(request: BacktestRequest): Promise<BacktestRes
       let takeProfit = 0;
 
       if (strategy === 'BREAKOUT_MOMENTUM') {
+        const priceBreakout = bar.close > highestHigh;
         const volumeOk = avgVolume <= 0 || bar.volume >= avgVolume * 1.15;
-        if (bar.close > highestHigh && volumeOk) {
+        if (priceBreakout) breakoutPricePassed += 1;
+        if (volumeOk) breakoutVolumePassed += 1;
+        if (priceBreakout && !volumeOk) breakoutPricePassedVolumeFailed += 1;
+
+        if (priceBreakout && volumeOk) {
           triggered = true;
           stopLoss = lowestLow;
           const risk = bar.close - stopLoss;
@@ -567,10 +766,18 @@ export async function runBacktest(request: BacktestRequest): Promise<BacktestRes
             takeProfit = bar.close + risk * minRR;
           } else {
             triggered = false;
+            invalidRiskGeometryRejections += 1;
           }
         }
       } else if (strategy === 'VWAP_PULLBACK') {
-        if (vwap > 0 && bar.low <= vwap && bar.close > vwap && bar.close > bar.open) {
+        const touchedVwap = vwap > 0 && bar.low <= vwap;
+        const reclaimedVwap = vwap > 0 && bar.close > vwap;
+        const bullishBar = bar.close > bar.open;
+        if (touchedVwap) vwapTouchPassed += 1;
+        if (reclaimedVwap) vwapReclaimPassed += 1;
+        if (bullishBar) vwapBullishCandlePassed += 1;
+
+        if (touchedVwap && reclaimedVwap && bullishBar) {
           triggered = true;
           stopLoss = bar.low * 0.99;
           const risk = bar.close - stopLoss;
@@ -578,10 +785,13 @@ export async function runBacktest(request: BacktestRequest): Promise<BacktestRes
             takeProfit = bar.close + risk * minRR;
           } else {
             triggered = false;
+            invalidRiskGeometryRejections += 1;
           }
         }
       } else if (strategy === 'MEAN_REVERSION') {
-        if (bar.close <= lowerBand) {
+        const belowLowerBand = bar.close <= lowerBand;
+        if (belowLowerBand) {
+          meanRevBandTouchPassed += 1;
           triggered = true;
           stopLoss = bar.close * 0.98;
           const risk = bar.close - stopLoss;
@@ -589,35 +799,44 @@ export async function runBacktest(request: BacktestRequest): Promise<BacktestRes
         }
       }
 
-      if (triggered && bar.close > 0 && stopLoss > 0 && takeProfit > bar.close) {
-        const effectiveEntryPrice = bar.close * (1 + slippageRate);
-        const dollarRisk = (currentCapital * riskPercent) / 100;
-        const riskPerShare = effectiveEntryPrice - stopLoss;
-        const maxAffordableQuantity =
-          currentCapital / (effectiveEntryPrice * (1 + feeRate));
+      if (triggered) {
+        signalsTriggered += 1;
+        if (bar.close > 0 && stopLoss > 0 && takeProfit > bar.close) {
+          const effectiveEntryPrice = bar.close * (1 + slippageRate);
+          const dollarRisk = (currentCapital * riskPercent) / 100;
+          const riskPerShare = effectiveEntryPrice - stopLoss;
+          const maxAffordableQuantity =
+            currentCapital / (effectiveEntryPrice * (1 + feeRate));
 
-        let quantity = 0;
-        if (riskPerShare > 0 && maxAffordableQuantity > 0) {
-          const rawQuantity = Math.min(dollarRisk / riskPerShare, maxAffordableQuantity);
-          quantity = isCrypto
-            ? Math.floor(rawQuantity * 10_000) / 10_000
-            : Math.floor(rawQuantity);
-        }
+          let quantity = 0;
+          if (riskPerShare > 0 && maxAffordableQuantity > 0) {
+            const rawQuantity = Math.min(dollarRisk / riskPerShare, maxAffordableQuantity);
+            quantity = isCrypto
+              ? Math.floor(rawQuantity * 10_000) / 10_000
+              : Math.floor(rawQuantity);
+          } else if (riskPerShare <= 0) {
+            invalidRiskGeometryRejections += 1;
+          }
 
-        if (quantity > 0 && effectiveEntryPrice * quantity * (1 + feeRate) <= currentCapital + 1e-6) {
-          inTrade = true;
-          activeTrade = {
-            id: `trade-${trades.length + 1}`,
-            entryBar: i,
-            entryDate: toIsoDate(bar.timestamp),
-            entryPrice: effectiveEntryPrice,
-            entryFee: effectiveEntryPrice * quantity * feeRate,
-            equityAtEntry: currentCapital,
-            stopLoss,
-            takeProfit,
-            quantity,
-            direction: 'LONG',
-          };
+          if (quantity > 0 && effectiveEntryPrice * quantity * (1 + feeRate) <= currentCapital + 1e-6) {
+            inTrade = true;
+            activeTrade = {
+              id: `trade-${trades.length + 1}`,
+              entryBar: i,
+              entryDate: toIsoDate(bar.timestamp),
+              entryPrice: effectiveEntryPrice,
+              entryFee: effectiveEntryPrice * quantity * feeRate,
+              equityAtEntry: currentCapital,
+              stopLoss,
+              takeProfit,
+              quantity,
+              direction: 'LONG',
+            };
+          } else if (riskPerShare > 0) {
+            insufficientCapitalRejections += 1;
+          }
+        } else {
+          invalidRiskGeometryRejections += 1;
         }
       }
     }
@@ -627,21 +846,133 @@ export async function runBacktest(request: BacktestRequest): Promise<BacktestRes
     }
   }
 
-  // 3. Aggregate results
+  // 3. Build real simulation diagnostics
+  const failedConditions: BacktestDiagnosticCondition[] = [];
+  if (strategy === 'BREAKOUT_MOMENTUM') {
+    failedConditions.push(
+      {
+        code: 'BREAKOUT_CLOSE_ABOVE_20BAR_HIGH',
+        label: 'Close above 20-bar high',
+        passedBars: breakoutPricePassed,
+        failedBars: Math.max(0, eligibleEntryBars - breakoutPricePassed),
+        detail: `${breakoutPricePassed} of ${eligibleEntryBars} eligible bars closed above the prior 20-bar high.`,
+      },
+      {
+        code: 'BREAKOUT_VOLUME_CONFIRMATION',
+        label: 'Volume >= 1.15x 20-bar average',
+        passedBars: breakoutVolumePassed,
+        failedBars: Math.max(0, eligibleEntryBars - breakoutVolumePassed),
+        detail:
+          breakoutPricePassedVolumeFailed > 0
+            ? `${breakoutVolumePassed} of ${eligibleEntryBars} bars met volume threshold (${breakoutPricePassedVolumeFailed} breakout bar${breakoutPricePassedVolumeFailed === 1 ? '' : 's'} rejected for low volume).`
+            : `${breakoutVolumePassed} of ${eligibleEntryBars} eligible bars met the 1.15x volume filter.`,
+      }
+    );
+  } else if (strategy === 'VWAP_PULLBACK') {
+    failedConditions.push(
+      {
+        code: 'VWAP_LOW_TOUCH',
+        label: 'Bar low touches or dips below VWAP',
+        passedBars: vwapTouchPassed,
+        failedBars: Math.max(0, eligibleEntryBars - vwapTouchPassed),
+        detail: `${vwapTouchPassed} of ${eligibleEntryBars} eligible bars pulled back to or below VWAP.`,
+      },
+      {
+        code: 'VWAP_RECLAIM_CLOSE',
+        label: 'Bar closes above VWAP',
+        passedBars: vwapReclaimPassed,
+        failedBars: Math.max(0, eligibleEntryBars - vwapReclaimPassed),
+        detail: `${vwapReclaimPassed} of ${eligibleEntryBars} eligible bars closed above VWAP.`,
+      },
+      {
+        code: 'VWAP_BULLISH_CANDLE',
+        label: 'Bullish candle (close > open)',
+        passedBars: vwapBullishCandlePassed,
+        failedBars: Math.max(0, eligibleEntryBars - vwapBullishCandlePassed),
+        detail: `${vwapBullishCandlePassed} of ${eligibleEntryBars} eligible bars closed above their open.`,
+      }
+    );
+  } else if (strategy === 'MEAN_REVERSION') {
+    failedConditions.push({
+      code: 'MEAN_REVERSION_LOWER_BAND',
+      label: 'Close at or below lower Bollinger band (SMA20 - 2σ)',
+      passedBars: meanRevBandTouchPassed,
+      failedBars: Math.max(0, eligibleEntryBars - meanRevBandTouchPassed),
+      detail: `${meanRevBandTouchPassed} of ${eligibleEntryBars} eligible bars closed at or below the 2-sigma lower band.`,
+    });
+  }
+
+  let primaryReason: BacktestDiagnostics['primaryReason'] = 'TRADES_EXECUTED';
+  let summary = `Executed ${trades.length} ${trades.length === 1 ? 'trade' : 'trades'} across ${candles.length} candles (${WARMUP_BARS} warm-up bars, ${eligibleEntryBars} eligible entry bars evaluated).`;
+  const suggestions: string[] = [];
+
+  if (trades.length === 0) {
+    if (eligibleEntryBars <= 0) {
+      primaryReason = 'INSUFFICIENT_ELIGIBLE_BARS';
+      summary = `No trades executed: ${candles.length} candles provided, leaving 0 eligible entry bars after the ${WARMUP_BARS}-bar indicator warm-up.`;
+      suggestions.push('Extend the lookback period (for example, 180d or 365d) so enough bars remain after warm-up.');
+    } else if (signalsTriggered > 0 && insufficientCapitalRejections > 0) {
+      primaryReason = 'INSUFFICIENT_CAPITAL';
+      summary = `No trades executed: ${signalsTriggered} strategy ${signalsTriggered === 1 ? 'signal triggered' : 'signals triggered'}, but ${insufficientCapitalRejections} ${insufficientCapitalRejections === 1 ? 'was' : 'were'} skipped because $${initialCapital.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} initial capital and ${riskPercent}% risk could not size at least ${isCrypto ? '0.0001 units' : '1 whole share'}.`;
+      suggestions.push('Increase Initial Capital or Risk Per Trade so position sizing can afford at least one tradable unit.');
+      suggestions.push('Try a lower-priced instrument or test a crypto pair that supports fractional sizing.');
+    } else if (signalsTriggered > 0 && invalidRiskGeometryRejections > 0) {
+      primaryReason = 'INVALID_RISK_GEOMETRY';
+      summary = `No trades executed: ${signalsTriggered} strategy ${signalsTriggered === 1 ? 'signal triggered' : 'signals triggered'}, but entry/stop/target risk geometry was invalid (zero or negative stop distance).`;
+      suggestions.push('Try extending the lookback period or switching strategies.');
+    } else {
+      primaryReason = 'STRATEGY_CONDITIONS_UNMET';
+      const strategyName =
+        strategy === 'BREAKOUT_MOMENTUM'
+          ? 'Breakout Momentum'
+          : strategy === 'VWAP_PULLBACK'
+            ? 'VWAP Pullback'
+            : 'Mean Reversion';
+      summary = `0 trades executed across ${candles.length} candles (${WARMUP_BARS} warm-up bars, ${eligibleEntryBars} eligible entry bars evaluated). No candle met all ${strategyName} entry conditions simultaneously.`;
+      if (lookbackDays < 180) {
+        suggestions.push('Extend the lookback period to 180d or 365d to cover more market regimes.');
+      }
+      const altStrategies = BACKTEST_STRATEGIES.filter((s) => s !== strategy).map((s) =>
+        s === 'BREAKOUT_MOMENTUM'
+          ? 'Breakout Momentum'
+          : s === 'VWAP_PULLBACK'
+            ? 'VWAP Pullback'
+            : 'Mean Reversion'
+      );
+      suggestions.push(`Try switching to ${altStrategies.join(' or ')} to test different entry triggers.`);
+    }
+  }
+
+  const diagnostics: BacktestDiagnostics = {
+    candleCount: candles.length,
+    warmupBars: WARMUP_BARS,
+    eligibleEntryBars,
+    opportunitiesEvaluated: eligibleEntryBars,
+    signalsTriggered,
+    tradesOpened: trades.length,
+    insufficientCapitalRejections,
+    invalidRiskGeometryRejections,
+    primaryReason,
+    summary,
+    failedConditions,
+    suggestions,
+  };
+
+  // 4. Aggregate results (distinguish statistically undefined metrics as null vs legitimate zeros)
   const wins = trades.filter((t) => t.outcome === 'Win');
   const losses = trades.filter((t) => t.outcome === 'Loss');
   const grossProfit = wins.reduce((sum, t) => sum + t.pnl, 0);
   const grossLoss = Math.abs(losses.reduce((sum, t) => sum + t.pnl, 0));
   const profitFactor =
-    grossLoss > 0
-      ? Number((grossProfit / grossLoss).toFixed(2))
-      : grossProfit > 0
-        ? 99.9
-        : 0;
+    trades.length === 0
+      ? null
+      : grossLoss > 0
+        ? Number((grossProfit / grossLoss).toFixed(2))
+        : null;
   const netProfit = Number((currentCapital - initialCapital).toFixed(2));
   const netReturnPercent = Number(((netProfit / initialCapital) * 100).toFixed(2));
   const winRate =
-    trades.length > 0 ? Number(((wins.length / trades.length) * 100).toFixed(1)) : 0;
+    trades.length > 0 ? Number(((wins.length / trades.length) * 100).toFixed(1)) : null;
 
   // Sharpe and Sortino ratios computed on portfolio percentage returns per trade
   const nReturns = tradeEquityReturns.length;
@@ -668,7 +999,7 @@ export async function runBacktest(request: BacktestRequest): Promise<BacktestRes
   const sharpeRatio =
     nReturns > 1 && stdDev > 0
       ? Number(((meanReturn / stdDev) * annualFactor).toFixed(2))
-      : 0;
+      : null;
 
   // Sortino downside deviation divides squared negative returns by total N (all observations)
   const downsideVariance =
@@ -679,24 +1010,42 @@ export async function runBacktest(request: BacktestRequest): Promise<BacktestRes
   const sortinoRatio =
     nReturns > 1 && downsideStdDev > 0
       ? Number(((meanReturn / downsideStdDev) * annualFactor).toFixed(2))
-      : 0;
+      : null;
 
-  const averageWin = wins.length > 0 ? Number((grossProfit / wins.length).toFixed(2)) : 0;
-  const averageLoss = losses.length > 0 ? Number((-grossLoss / losses.length).toFixed(2)) : 0;
+  const averageWin = wins.length > 0 ? Number((grossProfit / wins.length).toFixed(2)) : null;
+  const averageLoss = losses.length > 0 ? Number((-grossLoss / losses.length).toFixed(2)) : null;
   const averageHoldingBars =
     trades.length > 0
       ? Math.round(trades.reduce((s, t) => s + t.holdingBars, 0) / trades.length)
-      : 0;
+      : null;
+
+  const coverage = calculateCoverage({
+    candles,
+    lookbackDays,
+    timeframe: effectiveTimeframe,
+    isCrypto,
+    dataSource,
+    isCustomFixture,
+  });
 
   return {
     symbol,
+    assetClass: isCrypto ? 'crypto' : 'stock',
     dataSource,
+    dataClassification:
+      dataSource === 'SYNTHETIC' ? 'SYNTHETIC_DEMO_DATA' : 'HISTORICAL_MARKET_DATA',
+    dataProvider,
+    dataProviderLabel,
+    exchange,
+    retrievedAt,
     timeframe: effectiveTimeframe,
     strategy,
     lookbackDays,
     candleCount: candles.length,
     firstCandleAt: new Date(candles[0].timestamp).toISOString(),
     lastCandleAt: new Date(candles[candles.length - 1].timestamp).toISOString(),
+    coverage,
+    diagnostics,
     initialCapital,
     endingCapital: Number(currentCapital.toFixed(2)),
     feePercent,

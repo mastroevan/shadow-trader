@@ -8,7 +8,7 @@ Shadow Trader is a personal AI market research app: enter a ticker (stock or cry
 
 ## Services (three apps, run independently)
 
-- `apps/web` — Next.js 16 (App Router, `output: "standalone"`) + React 18 frontend + NextAuth v5 (GitHub OAuth + optional Google OAuth, fail-closed `AUTH_ALLOWED_EMAILS` allowlist) + `proxy.ts` middleware + authenticated backend proxy (`/api/backend/[...path]`) + unauthenticated health endpoint (`/api/health`).
+- `apps/web` — Next.js 16 (App Router, `output: "standalone"`, `outputFileTracingRoot` & `turbopack.root` pinned to `apps/web`) + React 19 frontend + NextAuth v5 (GitHub OAuth + optional Google OAuth, `pages.error: "/login"`, stale OAuth callback cookie recovery, fail-closed `AUTH_ALLOWED_EMAILS` allowlist) + `proxy.ts` middleware + authenticated backend proxy (`/api/backend/[...path]`) + unauthenticated health endpoint (`/api/health`).
 - `apps/api` — Node 22 / Express + TypeScript backend, Prisma 7 (`@prisma/adapter-pg`) over PostgreSQL 16.
 - `apps/agent` — Python 3.11 FastAPI microservice supporting OpenAI, Anthropic Claude, and Google Gemini (plus LangGraph chat mode via `agent.py`).
 
@@ -86,7 +86,7 @@ Copy `.env.example` to `.env` for the API and agent. Copy `apps/web/.env.example
 - `utils/logger.ts` + `middleware/requestLogger.ts` — lightweight structured JSON logger with `AsyncLocalStorage` request correlation and sensitive-value redaction (redacts auth headers, API keys, cookies, DB connection strings, webhook URLs, and sensitive query parameters).
 - `utils/agentUrl.ts` — resolves `AGENT_URL` / `AGENT_HOSTPORT` and derives `/health`, `/models`, `/analyze/compare` cleanly (empty/whitespace `AGENT_HEALTH_URL` falls back properly).
 - `routes/observability.ts` — authenticated readiness endpoint (`GET /api/observability/health`) performing bounded PostgreSQL `SELECT 1` and Python agent `/health` checks (200 healthy / 503 degraded), exposing `malformedPayloadCount`, and omitting internal URLs/credentials.
-- `services/setupAnalysis.ts` — orchestrates `POST /api/setups/analyze` and `POST /api/setups/compare`, forwarding `x-agent-key` and `x-request-id`. Falls back to deterministic `buildFallbackThesis` (`agentStatus: "RULE_BASED_FALLBACK"`) on agent failures/timeouts.
+- `services/setupAnalysis.ts` + `utils/riskReward.ts` — orchestrates `POST /api/setups/analyze` and `POST /api/setups/compare`, forwarding `x-agent-key` and `x-request-id`, and computes authoritative server-side risk/reward ratios (`reconcileThesisRiskReward`) while keeping unverified AI commentary separate. Falls back to deterministic `buildFallbackThesis` (`agentStatus: "RULE_BASED_FALLBACK"`) on agent failures/timeouts.
 - `services/watchlist.ts` + `routes/watchlist.ts` — manages the `TradeLifecycleEntry` lifecycle (`WATCHLIST`, `PAPER_TRADE`, `LEDGER`). Dedicated `/api/proofs/*` routes use per-run `x-proof-token` ownership, transactional PostgreSQL advisory locks across canonical symbol aliases (`getCanonicalSymbolVariants`), `PROOF_TOKEN_CONFLICT` handling, and fail-closed broker metadata checks (`hasBrokerMetadata`) on cleanup.
 - `services/tradeGatekeeper.ts` + `services/tradeRiskConfig.ts` — risk gate enforcing entry/stop/target levels, confidence, R:R, volume ratio, trend strength, risk-based position size, and post-loss symbol cooldown.
 - `services/automation.ts` + `automationScheduler.ts` — opt-in polling (`AUTOMATION_ENABLED`, default `false` in `.env.example` / `render.yaml`) and isolated `triggerDemoEntry` (never scans unrelated rows, sends notifications, or triggers broker orders).
@@ -105,7 +105,7 @@ Copy `.env.example` to `.env` for the API and agent. Copy `apps/web/.env.example
 
 ## Web architecture (`apps/web`)
 
-- `auth.ts` + `authAllowlist.ts` + `proxy.ts` — NextAuth v5 with GitHub OAuth and optional Google OAuth (`AUTH_GOOGLE_ID`/`AUTH_GOOGLE_SECRET`, verified email required), JWT sessions, `trustHost` (`AUTH_TRUST_HOST`), and fail-closed `AUTH_ALLOWED_EMAILS`. `proxy.ts` protects UI pages while excluding `/api/*`, `/login`, and static assets.
+- `auth.ts` + `authAllowlist.ts` + `authRecovery.ts` + `proxy.ts` — NextAuth v5 with GitHub OAuth and optional Google OAuth (`AUTH_GOOGLE_ID`/`AUTH_GOOGLE_SECRET`, verified email required), JWT sessions, `trustHost` (`AUTH_TRUST_HOST`), `pages.error: "/login"`, automatic stale transient OAuth cookie clearing on failed `/api/auth/callback/*` redirects, and fail-closed `AUTH_ALLOWED_EMAILS`. `proxy.ts` protects UI pages while excluding `/api/*`, `/login`, and static assets.
 - `app/api/health/route.ts` — unauthenticated `GET /api/health` returning `200` JSON with `Cache-Control: no-store`.
 - `app/api/backend/[...path]/route.ts` + `proxyHelpers.ts` — sole bridge from browser to `apps/api`: enforces session + allowlist + same-origin check on mutations, injects `x-api-key` and `x-request-id`, resolves `API_INTERNAL_BASE_URL` or `API_INTERNAL_HOSTPORT`, and streams SSE responses.
 - `app/page.tsx` composes UI components (`app/components/`), hooks (`app/hooks/`), and pure helpers (`app/utils/`).

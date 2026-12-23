@@ -18,7 +18,7 @@ import {
   getTradingStyle,
   getWatchlistDecision,
 } from '../utils/tradeLogic';
-import { getSafeExternalUrl } from '../utils/formatters';
+import { formatCurrency, formatRiskReward, getSafeExternalUrl } from '../utils/formatters';
 import { PlanBlock } from './ui/Blocks';
 import { FactorList } from './ui/FactorList';
 import { MiniStat } from './ui/MiniStat';
@@ -65,6 +65,13 @@ export function AnalysisDetailsModal({
   onClose: () => void;
 }) {
   const decision = getWatchlistDecision(confidencePct, savedEntry);
+  const calculatedRr = thesis?.setup?.calculatedRiskReward ?? result.riskRewardMetrics;
+  const verifiedRrLabel =
+    savedEntry?.riskRewardRatio !== undefined && savedEntry?.riskRewardRatio !== null
+      ? formatRiskReward(savedEntry.riskRewardRatio)
+      : calculatedRr
+        ? calculatedRr.formatted
+        : thesis?.setup?.riskReward ?? 'N/A';
 
   return (
     <Modal
@@ -185,6 +192,38 @@ export function AnalysisDetailsModal({
                 <div className="mt-4">
                   <PlanBlock label="Reason" value={getAnalysisReason(thesis)} />
                 </div>
+                {calculatedRr && (
+                  <div className="mt-4 rounded-lg border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-bold uppercase text-zinc-500 dark:text-zinc-400">
+                        Verified Trade Math
+                      </p>
+                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                        Server Calculated
+                      </span>
+                    </div>
+                    <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                      <MiniStat label="Entry" value={formatCurrency(calculatedRr.entryPrice)} />
+                      <MiniStat label="Stop Loss" value={formatCurrency(calculatedRr.stopLoss)} />
+                      <MiniStat label="Take Profit" value={formatCurrency(calculatedRr.takeProfit)} />
+                      <MiniStat label="Calculated R/R" value={verifiedRrLabel} />
+                    </div>
+                    {calculatedRr.aiEstimate && (
+                      <p
+                        className={`mt-3 text-xs leading-5 ${
+                          calculatedRr.aiEstimateDiscrepancy
+                            ? 'font-semibold text-amber-800 dark:text-amber-300'
+                            : 'text-zinc-500 dark:text-zinc-400'
+                        }`}
+                      >
+                        AI commentary (unverified): {calculatedRr.aiEstimate}
+                        {calculatedRr.aiEstimateDiscrepancy
+                          ? ' — differs from mathematically verified levels.'
+                          : ''}
+                      </p>
+                    )}
+                  </div>
+                )}
               </Panel>
             )}
 

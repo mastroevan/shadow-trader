@@ -400,11 +400,36 @@ export async function getYahooIntradayCandles(
   return fetchYahooChartCandles(url, signal);
 }
 
-export async function getYahooHistoricalCandles(
+export type HistoricalCandlesFetchResult = {
+  candles: MarketCandle[];
+  provider: "yahoo-chart-api";
+  providerLabel: string;
+  exchange: string;
+  retrievedAt: string;
+};
+
+const YAHOO_EXCHANGE_LABELS: Record<string, string> = {
+  NMS: "NASDAQ",
+  NGM: "NASDAQ",
+  NCM: "NASDAQ",
+  NAS: "NASDAQ",
+  NYQ: "NYSE",
+  ASE: "NYSE American",
+  PCX: "NYSE Arca",
+  BTS: "Cboe BZX",
+};
+
+function formatYahooExchange(raw?: string): string {
+  if (!raw || !raw.trim()) return "US Equity";
+  const upper = raw.trim().toUpperCase();
+  return YAHOO_EXCHANGE_LABELS[upper] ?? raw.trim();
+}
+
+export async function getYahooHistoricalCandlesWithMeta(
   symbol: string,
   lookbackDays: number,
   timeframe: Timeframe = "1d"
-): Promise<MarketCandle[]> {
+): Promise<HistoricalCandlesFetchResult> {
   const cleanSymbol = symbol.trim().toUpperCase();
   const safeDays = Math.max(1, Math.min(365, Math.round(lookbackDays)));
   const interval = getYahooInterval(timeframe);
@@ -414,7 +439,124 @@ export async function getYahooHistoricalCandles(
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(cleanSymbol)}` +
     `?period1=${period1}&period2=${period2}&interval=${interval}`;
 
-  return fetchYahooChartCandles(url);
+  const { response, text } = await fetchTextWithTimeout(url, { headers: YAHOO_HEADERS });
+  if (!response.ok) {
+    throw new HttpStatusError(
+      `Yahoo Finance historical candles request failed: HTTP ${response.status}`,
+      response.status
+    );
+  }
+
+  let data: {
+    chart?: {
+      error?: { description?: string; code?: string } | null;
+      result?: Array<{
+        meta?: { exchangeName?: string; fullExchangeName?: string };
+        timestamp?: number[];
+        indicators?: {
+          quote?: Array<{
+            open?: Array<number | null>;
+            high?: Array<number | null>;
+            low?: Array<number | null>;
+            close?: Array<number | null>;
+            volume?: Array<number | null>;
+          }>;
+        };
+      }>;
+    };
+  };
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error("Yahoo Finance returned non-JSON historical candle payload.");
+  }
+
+  if (data.chart?.error) {
+    throw new Error(
+      `Yahoo Finance error: ${data.chart.error.description ?? data.chart.error.code ?? "Unknown error"}`
+    );
+  }
+
+  const result = data.chart?.result?.[0];
+  const timestamps = result?.timestamp ?? [];
+  const quote = result?.indicators?.quote?.[0];
+  const exchange = formatYahooExchange(
+    result?.meta?.fullExchangeName ?? result?.meta?.exchangeName
+  );
+  const retrievedAt = new Date().toISOString();
+
+  if (!quote || timestamps.length === 0) {
+    return {
+      candles: [],
+      provider: "yahoo-chart-api",
+      providerLabel: "Yahoo Finance Chart API",
+      exchange,
+      retrievedAt,
+    };
+  }
+
+  const byTimestamp = new Map<number, MarketCandle>();
+  for (let index = 0; index < timestamps.length; index += 1) {
+    const timestamp = timestamps[index];
+    const open = quote.open?.[index];
+    const high = quote.high?.[index];
+    const low = quote.low?.[index];
+    const close = quote.close?.[index];
+    const volume = quote.volume?.[index];
+
+    if (
+      typeof timestamp !== "number" ||
+      !Number.isFinite(timestamp) ||
+      timestamp <= 0 ||
+      typeof open !== "number" ||
+      typeof high !== "number" ||
+      typeof low !== "number" ||
+      typeof close !== "number" ||
+      !Number.isFinite(open) ||
+      !Number.isFinite(high) ||
+      !Number.isFinite(low) ||
+      !Number.isFinite(close) ||
+      open <= 0 ||
+      high <= 0 ||
+      low <= 0 ||
+      close <= 0 ||
+      high < low
+    ) {
+      continue;
+    }
+
+    byTimestamp.set(timestamp, {
+      timestamp,
+      open,
+      high,
+      low,
+      close,
+      volume: typeof volume === "number" && Number.isFinite(volume) && volume >= 0 ? volume : 0,
+    });
+  }
+
+  const candles = Array.from(byTimestamp.values()).sort((a, b) => a.timestamp - b.timestamp);
+
+  return {
+    candles,
+    provider: "yahoo-chart-api",
+    providerLabel: "Yahoo Finance Chart API",
+    exchange,
+    retrievedAt,
+  };
+}
+
+export async function getYahooHistoricalCandles(
+  symbol: string,
+  lookbackDays: number,
+  timeframe: Timeframe = "1d"
+): Promise<MarketCandle[]> {
+  try {
+    const result = await getYahooHistoricalCandlesWithMeta(symbol, lookbackDays, timeframe);
+    return result.candles;
+  } catch {
+    return [];
+  }
 }
 
 async function fetchYahooChartCandles(url: string, signal?: AbortSignal): Promise<MarketCandle[]> {

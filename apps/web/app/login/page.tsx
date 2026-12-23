@@ -3,6 +3,7 @@ import { auth, signIn } from "@/auth";
 import {
   getLoginErrorMessage,
   isAllowedEmail,
+  isRecoverableAuthError,
   sanitizeCallbackUrl,
 } from "@/authAllowlist";
 
@@ -16,7 +17,9 @@ export default async function LoginPage({
 }) {
   const resolvedSearchParams = await searchParams;
   const callbackUrl = sanitizeCallbackUrl(resolvedSearchParams?.callbackUrl);
-  const errorMessage = getLoginErrorMessage(resolvedSearchParams?.error);
+  const errorCode = resolvedSearchParams?.error;
+  const errorMessage = getLoginErrorMessage(errorCode);
+  const showRecoveryHint = isRecoverableAuthError(errorCode);
 
   const session = await auth();
   if (isAllowedEmail(session?.user?.email)) {
@@ -43,7 +46,13 @@ export default async function LoginPage({
             role="alert"
             className="mt-4 rounded-lg border border-red-800 bg-red-950/60 p-3 text-xs font-semibold leading-5 text-red-200"
           >
-            {errorMessage}
+            <p>{errorMessage}</p>
+            {showRecoveryHint && (
+              <p className="mt-2 font-normal text-red-200/90">
+                If the issue persists, open this app using the exact host configured in{" "}
+                <code className="rounded bg-red-900/60 px-1 py-0.5">AUTH_URL</code> or clear cookies for this site before retrying.
+              </p>
+            )}
           </div>
         )}
 

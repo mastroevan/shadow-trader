@@ -1,4 +1,9 @@
 import { isValidTickerFormat, resolveInstrument } from "../utils/symbols";
+import {
+  calculateAuthoritativeRiskReward,
+  formatRiskRewardRatio,
+  type RiskRewardMetrics,
+} from "../utils/riskReward";
 import { tradeRiskConfig } from "./tradeRiskConfig";
 
 export type GateStatus = "APPROVED" | "REJECTED";
@@ -43,6 +48,7 @@ export type TradeGateEvaluation = {
   checklist: RiskGateCheckItem[];
   calculated: {
     riskRewardRatio: number;
+    riskRewardMetrics?: RiskRewardMetrics;
     positionSize: number;
     maxDollarRisk: number;
     riskPerShare: number;
@@ -52,8 +58,19 @@ export type TradeGateEvaluation = {
 export function calculateRiskReward(
   entryPrice?: number | null,
   stopLoss?: number | null,
-  takeProfit?: number | null
+  takeProfit?: number | null,
+  direction?: string | null
 ) {
+  if (direction !== undefined) {
+    const metrics = calculateAuthoritativeRiskReward({
+      direction,
+      entryPrice,
+      stopLoss,
+      takeProfit,
+    });
+    return metrics.status === "VALID" && metrics.ratio !== null ? metrics.ratio : 0;
+  }
+
   if (!isPositiveNumber(entryPrice) || !isPositiveNumber(stopLoss) || !isPositiveNumber(takeProfit)) {
     return 0;
   }
@@ -158,7 +175,16 @@ export function evaluateTradeGate(candidate: TradeGateCandidate): TradeGateEvalu
   });
   const isCrypto =
     candidate.assetClass === "crypto" || resolvedInstrument.assetClass === "crypto";
-  const riskRewardRatio = calculateRiskReward(candidate.entryPrice, candidate.stopLoss, candidate.takeProfit);
+  const riskRewardMetrics = calculateAuthoritativeRiskReward({
+    direction: candidate.direction,
+    entryPrice: candidate.entryPrice,
+    stopLoss: candidate.stopLoss,
+    takeProfit: candidate.takeProfit,
+  });
+  const riskRewardRatio =
+    riskRewardMetrics.status === "VALID" && riskRewardMetrics.ratio !== null
+      ? riskRewardMetrics.ratio
+      : 0;
   const position = calculatePositionSize(
     tradeRiskConfig.accountBalance,
     tradeRiskConfig.riskPerTradePercent,
@@ -268,8 +294,14 @@ export function evaluateTradeGate(candidate: TradeGateCandidate): TradeGateEvalu
       id: "riskReward",
       label: "Risk/Reward Ratio",
       passed: rrPassed,
-      actual: `${riskRewardRatio.toFixed(2)}:1`,
+      actual:
+        riskRewardMetrics.status === "VALID"
+          ? formatRiskRewardRatio(riskRewardMetrics.ratio)
+          : "N/A",
       threshold: `>= ${tradeRiskConfig.minRiskRewardRatio.toFixed(1)}:1`,
+      ...(riskRewardMetrics.status !== "VALID" && riskRewardMetrics.reason
+        ? { detail: riskRewardMetrics.reason }
+        : {}),
     },
     {
       id: "volume",
@@ -325,6 +357,7 @@ export function evaluateTradeGate(candidate: TradeGateCandidate): TradeGateEvalu
     checklist,
     calculated: {
       riskRewardRatio,
+      riskRewardMetrics,
       positionSize: position.positionSize,
       maxDollarRisk: position.maxDollarRisk,
       riskPerShare: position.riskPerShare,

@@ -1,6 +1,6 @@
 import React from 'react';
 import { SavedWatchlistEntry } from '../types';
-import { formatCurrency, formatNumber, parseFirstPriceLevel } from '../utils/formatters';
+import { formatCurrency, formatRiskReward, parseFirstPriceLevel } from '../utils/formatters';
 import { isShortDirection } from '../utils/tradeLogic';
 import { MiniStat } from './ui/MiniStat';
 import { Modal } from './ui/Modal';
@@ -60,13 +60,13 @@ export function PendingConfirmationModal({
         </div>
 
         <div className="mt-5 grid gap-3 sm:grid-cols-3">
-          <MiniStat label="Entry" value={formatCurrency(entry.triggerPrice ?? entry.startPrice ?? undefined)} />
-          <MiniStat label="Stop" value={formatCurrency(parseFirstPriceLevel(entry.stopLossTrigger) ?? undefined)} />
-          <MiniStat label="Target" value={formatCurrency(parseFirstPriceLevel(entry.takeProfitTrigger) ?? undefined)} />
+          <MiniStat label="Entry" value={formatCurrency(entry.triggerPrice ?? entry.entryPrice ?? entry.startPrice ?? undefined)} />
+          <MiniStat label="Stop" value={formatCurrency(entry.stopLoss ?? parseFirstPriceLevel(entry.stopLossTrigger) ?? undefined)} />
+          <MiniStat label="Target" value={formatCurrency(entry.takeProfit ?? parseFirstPriceLevel(entry.takeProfitTrigger) ?? undefined)} />
         </div>
 
         <div className="mt-3 grid gap-3 sm:grid-cols-3">
-          <MiniStat label="Risk/Reward" value={formatNumber(entry.riskRewardRatio)} />
+          <MiniStat label="Risk/Reward" value={formatRiskReward(entry.riskRewardRatio)} />
           <MiniStat label="Position Size" value={String(entry.positionSize ?? 0)} />
           <MiniStat label="Max Risk" value={formatCurrency(entry.maxDollarRisk ?? undefined)} />
         </div>

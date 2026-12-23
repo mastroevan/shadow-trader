@@ -6,6 +6,7 @@ import { fetchJsonWithTimeout, fetchTextWithTimeout, RequestTimeoutError } from 
 import { deriveAgentEndpointUrl, resolveAgentAnalyzeUrl } from "../utils/agentUrl";
 import { getRequestId } from "../utils/logger";
 import { generateSignals } from "../utils/signals";
+import { reconcileThesisRiskReward, type RiskRewardMetrics } from "../utils/riskReward";
 import { getAliasSuggestion, isValidTickerFormat, resolveInstrument } from "../utils/symbols";
 import { agentThesisResponseSchema } from "../utils/validation";
 import type {
@@ -42,6 +43,7 @@ export type ModelComparisonItem = {
   success: boolean;
   thesis?: Record<string, unknown>;
   riskFields?: DerivedTradeRiskFields;
+  riskRewardMetrics?: RiskRewardMetrics;
   error?: string;
 };
 
@@ -93,6 +95,7 @@ export type SetupAnalysisResult = {
   signals: string[];
   signalDetails: ReturnType<typeof generateSignals>;
   riskFields: DerivedTradeRiskFields;
+  riskRewardMetrics: RiskRewardMetrics;
   news: MarketNewsItem[];
   technicals: TechnicalIndicators | null;
   meta: {
@@ -189,7 +192,7 @@ export async function analyzeSetup(input: SetupAnalysisInput): Promise<SetupAnal
     news_context: newsSignals.join("\n"),
   };
 
-  const { thesis, traceId, agentStatus, agentFailure } = await getAgentThesis({
+  const { thesis: rawThesis, traceId, agentStatus, agentFailure } = await getAgentThesis({
     symbol,
     instrument,
     quote,
@@ -200,6 +203,8 @@ export async function analyzeSetup(input: SetupAnalysisInput): Promise<SetupAnal
     technicals,
     agentPayload,
   });
+
+  const { thesis, riskReward: riskRewardMetrics } = reconcileThesisRiskReward(rawThesis);
 
   const thesisRecord = await createThesisRecord({
     symbol,
@@ -234,6 +239,7 @@ export async function analyzeSetup(input: SetupAnalysisInput): Promise<SetupAnal
     signals,
     signalDetails,
     riskFields,
+    riskRewardMetrics,
     news,
     technicals,
     meta: {
@@ -608,7 +614,7 @@ export async function getAgentModelRegistry() {
       {
         id: "openai",
         name: "OpenAI",
-        is_configured: Boolean(process.env.OPENAI_API_KEY),
+        is_configured: false,
         default_fast: "gpt-4o-mini",
         default_deep: "gpt-4o",
         models: [
@@ -619,7 +625,7 @@ export async function getAgentModelRegistry() {
       {
         id: "anthropic",
         name: "Anthropic Claude",
-        is_configured: Boolean(process.env.ANTHROPIC_API_KEY),
+        is_configured: false,
         default_fast: "claude-haiku-4-5-20251001",
         default_deep: "claude-sonnet-4-5-20250929",
         models: [
@@ -630,7 +636,7 @@ export async function getAgentModelRegistry() {
       {
         id: "google",
         name: "Google Gemini",
-        is_configured: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
+        is_configured: false,
         default_fast: "gemini-3.5-flash-lite",
         default_deep: "gemini-3.8-flash",
         models: [
@@ -659,14 +665,8 @@ export async function compareSetups(input: {
     });
   }
 
-  const requestedTargets =
-    Array.isArray(input.targets) && input.targets.length > 0
-      ? input.targets
-      : [
-          { provider: "openai", model: "gpt-4o-mini" },
-          { provider: "anthropic", model: "claude-haiku-4-5-20251001" },
-          { provider: "google", model: "gemini-3.5-flash-lite" },
-        ];
+  // The agent owns provider credentials and configured model defaults.
+  const requestedTargets = input.targets ?? [];
 
   if (requestedTargets.length > MAX_COMPARE_TARGETS) {
     throw new SetupAnalysisError(400, {
@@ -806,10 +806,12 @@ export async function compareSetups(input: {
     consensus: data.consensus,
     comparisons: data.comparisons.map(item => {
       if (!item.success || !item.thesis) return item;
+      const { thesis: reconciledThesis, riskReward } = reconcileThesisRiskReward(item.thesis);
       return {
         ...item,
-        thesis: { ...item.thesis, traceId: randomUUID() },
-        riskFields: deriveTradeRiskFields(item.thesis, signalDetails),
+        thesis: { ...reconciledThesis, traceId: randomUUID() },
+        riskFields: deriveTradeRiskFields(reconciledThesis, signalDetails),
+        riskRewardMetrics: riskReward,
       };
     }),
     quote,

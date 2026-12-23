@@ -1,7 +1,7 @@
 import React from 'react';
 import { CARD_CLASS } from '../constants';
 import { DayTradeSetup, Quote, TradePlan, TradingThesis, SavedWatchlistEntry } from '../types';
-import { formatCurrency } from '../utils/formatters';
+import { formatCurrency, formatRiskReward } from '../utils/formatters';
 import {
   getAnalysisReason,
   getAnalysisTimeframe,
@@ -50,6 +50,16 @@ export function SetupTicket({
         : 'NEUTRAL');
   const decision = getWatchlistDecision(confidencePct, savedEntry);
 
+  const calculatedRr = setup?.calculatedRiskReward;
+  const authoritativeRrDisplay =
+    savedEntry?.riskRewardRatio !== undefined && savedEntry?.riskRewardRatio !== null
+      ? formatRiskReward(savedEntry.riskRewardRatio)
+      : calculatedRr
+        ? calculatedRr.formatted
+        : setup?.riskReward ?? 'N/A';
+  const aiRrEstimate = calculatedRr?.aiEstimate ?? setup?.aiRiskRewardEstimate ?? null;
+  const hasRrDiscrepancy = Boolean(calculatedRr?.aiEstimateDiscrepancy);
+
   return (
     <aside className={CARD_CLASS}>
       <div className="flex items-center justify-between gap-3">
@@ -92,7 +102,57 @@ export function SetupTicket({
         />
         <PlanBlock label="Stop Loss" value={setup?.stopLoss ?? plan?.invalidation ?? 'N/A'} />
         <PlanBlock label="Take Profit" value={setup?.takeProfit ?? 'N/A'} />
-        <PlanBlock label="Risk / Reward" value={setup?.riskReward ?? 'N/A'} />
+        <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-bold uppercase text-zinc-500 dark:text-zinc-400">
+              Calculated Risk / Reward
+            </p>
+            {calculatedRr?.status === 'VALID' ? (
+              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                Verified Math
+              </span>
+            ) : calculatedRr ? (
+              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                Incomplete / Invalid
+              </span>
+            ) : null}
+          </div>
+          <p className="mt-2 text-sm font-bold leading-6 text-zinc-900 dark:text-zinc-100">
+            {authoritativeRrDisplay}
+          </p>
+          {calculatedRr?.status === 'VALID' &&
+            calculatedRr.riskDistance !== null &&
+            calculatedRr.rewardDistance !== null && (
+              <p className="mt-1 text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                Risk {formatCurrency(calculatedRr.riskDistance)} · Reward{' '}
+                {formatCurrency(calculatedRr.rewardDistance)}
+                {calculatedRr.targetRatios.length > 1
+                  ? ` · Targets: ${calculatedRr.targetRatios
+                      .map((t, i) => `TP${i + 1} ${t.formatted}`)
+                      .join(', ')}`
+                  : ''}
+              </p>
+            )}
+          {calculatedRr && calculatedRr.status !== 'VALID' && calculatedRr.reason && (
+            <p className="mt-1 text-xs font-medium text-amber-800 dark:text-amber-300">
+              {calculatedRr.reason}
+            </p>
+          )}
+          {aiRrEstimate && (
+            <p
+              className={`mt-2 border-t border-zinc-200 pt-2 text-xs leading-5 dark:border-zinc-800 ${
+                hasRrDiscrepancy
+                  ? 'font-semibold text-amber-800 dark:text-amber-300'
+                  : 'text-zinc-500 dark:text-zinc-400'
+              }`}
+            >
+              AI commentary (unverified): {aiRrEstimate}
+              {hasRrDiscrepancy
+                ? ' — differs from calculated trade levels above.'
+                : ''}
+            </p>
+          )}
+        </div>
       </div>
 
       {setup?.warnings && setup.warnings.length > 0 && (

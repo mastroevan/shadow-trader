@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
@@ -514,6 +515,125 @@ test("legacy baseline rejects drift, upgrades the partial key and preserves data
     const saved = await client.query(`SELECT l."ledgerId", l."payloadJson" AS ledger, t."payloadJson" AS thesis
       FROM "TradeLifecycleEntry" l CROSS JOIN "ThesisRecord" t`);
     assert.deepEqual(saved.rows, [{ ledgerId: "ledger-1", ledger: '{"saved":true}', thesis: '{"saved":true}' }]);
+  } finally {
+    await client.end();
+  }
+});
+
+test("legacy database with historical BrokerOrder/TradingControl migration deploys idempotently and preserves all data", databaseTest, async (t) => {
+  const url = await isolatedDatabase(t);
+  const client = new Client({ connectionString: url.href });
+  await client.connect();
+  const options = { cwd: API_ROOT, env: { ...process.env, DATABASE_URL: url.href }, timeout: 30_000 };
+  const prisma = path.join(API_ROOT, "node_modules/.bin/prisma");
+  try {
+    // 1. Seed a legacy database matching the historical local DB state (initial migration + historical extra migration + tables)
+    const initSql = await readFile(
+      path.join(API_ROOT, "prisma/migrations/20260703034147_init_postgres/migration.sql"),
+      "utf8"
+    );
+    await client.query(initSql);
+    await client.query(`
+      CREATE TABLE "_prisma_migrations" (
+        "id" VARCHAR(36) NOT NULL PRIMARY KEY,
+        "checksum" VARCHAR(64) NOT NULL,
+        "finished_at" TIMESTAMPTZ,
+        "migration_name" VARCHAR(255) NOT NULL,
+        "logs" TEXT,
+        "rolled_back_at" TIMESTAMPTZ,
+        "started_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+        "applied_steps_count" INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE "BrokerOrder" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "clientOrderId" TEXT NOT NULL UNIQUE,
+        "brokerId" TEXT NOT NULL,
+        "brokerOrderId" TEXT,
+        "entryId" TEXT NOT NULL,
+        "symbol" TEXT NOT NULL,
+        "side" TEXT NOT NULL,
+        "purpose" TEXT NOT NULL,
+        "state" TEXT NOT NULL,
+        "payloadJson" TEXT NOT NULL,
+        "createdAt" TIMESTAMP(3) NOT NULL,
+        "updatedAt" TIMESTAMP(3) NOT NULL
+      );
+      CREATE TABLE "TradingControl" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "enabled" BOOLEAN NOT NULL,
+        "reason" TEXT,
+        "payloadJson" TEXT NOT NULL,
+        "updatedAt" TIMESTAMP(3) NOT NULL
+      );
+      INSERT INTO "_prisma_migrations" ("id", "checksum", "finished_at", "migration_name", "applied_steps_count") VALUES
+        ('init-id', 'legacy-init', now(), '20260703034147_init_postgres', 1),
+        ('legacy-extra-id', 'legacy-extra', now(), '20260905000000_add_broker_orders_and_trading_control', 1);
+      INSERT INTO "TradingControl" VALUES ('default', true, NULL, '{"preserved":true}', now());
+      INSERT INTO "BrokerOrder" VALUES ('bo-1', 'co-1', 'ALPACA', 'ext-1', 'e-1', 'NVDA', 'BUY', 'ENTRY', 'FILLED', '{"preserved":true}', now(), now());
+      INSERT INTO "TradeLifecycleEntry" VALUES ('e-1', 'LEDGER', 'NVDA', 'Triggered', 'l-1', '{"preserved":true}', now(), now());
+      INSERT INTO "ThesisRecord" VALUES ('t-1', 'NVDA', 'ACTIVE', '{"preserved":true}', now(), now());
+    `);
+
+    await t.test("backup restores all legacy rows with a Prisma schema URL configured", async () => {
+      // Rehearse the documented pre-upgrade archive round trip in a second empty database.
+      const restored = await isolatedDatabase(t, false);
+      const dir = await mkdtemp(path.join(tmpdir(), "shadow-backup-"));
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      const archive = (action: string, db: URL) => execFileAsync("bash",
+        ["../../scripts/database_archive.sh", action, db.pathname.slice(1), path.join(dir, "test.dump")],
+        { ...options, env: {
+          ...options.env, DATABASE_URL: url.href.split("?")[0] + "?schema=public",
+          PGHOST: url.hostname, PGPORT: url.port || "5432",
+          PGUSER: decodeURIComponent(url.username) || process.env.USER,
+          PGPASSWORD: decodeURIComponent(url.password) || process.env.PGPASSWORD,
+        } });
+      await archive("backup", url);
+      await archive("restore", restored);
+      const copy = new Client({ connectionString: restored.href });
+      await copy.connect();
+      try {
+        for (const table of ["_prisma_migrations", "TradingControl", "BrokerOrder", "TradeLifecycleEntry", "ThesisRecord"]) {
+          const sql = `SELECT * FROM "${table}" ORDER BY id`;
+          assert.deepEqual((await copy.query(sql)).rows, (await client.query(sql)).rows);
+        }
+      } finally {
+        await copy.end();
+      }
+    });
+    // 2. Apply pending P2 migrations twice to confirm repeatable idempotency
+    await execFileAsync(prisma, ["migrate", "deploy"], options);
+    await execFileAsync(prisma, ["migrate", "deploy"], options);
+
+    // 3. Confirm migrate status succeeds cleanly
+    const { stdout: statusOut } = await execFileAsync(prisma, ["migrate", "status"], options);
+    assert.match(statusOut, /Database schema is up to date/i);
+
+    // 4. Confirm all active and legacy tables and rows are preserved untouched
+    const counts = await client.query(`
+      SELECT
+        (SELECT count(*)::int FROM "TradeLifecycleEntry") AS lifecycle_count,
+        (SELECT count(*)::int FROM "ThesisRecord") AS thesis_count,
+        (SELECT count(*)::int FROM "BrokerOrder") AS broker_order_count,
+        (SELECT count(*)::int FROM "TradingControl") AS trading_control_count
+    `);
+    assert.deepEqual(counts.rows[0], {
+      lifecycle_count: 1,
+      thesis_count: 1,
+      broker_order_count: 1,
+      trading_control_count: 1,
+    });
+
+    await t.test("read-only migration audit reports extra migrations and legacy tables", async () => {
+      const { stdout } = await execFileAsync("npm", ["run", "--silent", "db:audit:migrations"], options);
+      const report = JSON.parse(stdout);
+      assert.equal(report.migrations.length, 4);
+      assert.ok(report.migrations.some((row: { classification: string }) =>
+        row.classification === "HISTORICAL_EXTRA_MIGRATION"));
+      for (const name of ["TradingControl", "BrokerOrder"]) {
+        assert.ok(report.tables.some((row: { table_name: string; classification: string }) =>
+          row.table_name === name && row.classification === "LEGACY_UNREFERENCED_TABLE"));
+      }
+    });
   } finally {
     await client.end();
   }

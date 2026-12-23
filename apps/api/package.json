@@ -7,6 +7,7 @@
     "dev": "nodemon --watch src --ext ts,json --exec tsx src/index.ts",
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && prisma generate && tsc -p tsconfig.build.json",
     "db:baseline:legacy": "prisma db execute --file prisma/check-legacy.sql && prisma migrate resolve --applied 20260703034147_init_postgres",
+    "db:audit:migrations": "node prisma/audit-migrations.mjs",
     "db:push": "prisma db push",
     "prisma:generate": "prisma generate",
     "typecheck": "tsc --noEmit",

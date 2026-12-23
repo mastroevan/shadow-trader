@@ -40,14 +40,36 @@ export function sanitizeCallbackUrl(raw?: string | null): string {
 const LOGIN_ERROR_MESSAGES: Record<string, string> = {
   AccessDenied:
     "Your account is not authorized to access this workspace. Ensure your email is verified and included in AUTH_ALLOWED_EMAILS.",
+  OAuthStateError:
+    "Your sign-in session could not be verified (stale or mismatched browser authentication cookies). Temporary sign-in cookies have been cleared—please try signing in again using the same host URL (for example, http://localhost:3000).",
+  InvalidCheck:
+    "Your sign-in verification check expired or could not be parsed. Temporary sign-in cookies have been cleared—please try signing in again.",
+  SessionExpired:
+    "Your session has expired. Please sign in again to continue.",
   OAuthSignin: "Could not start sign-in with the selected provider. Please try again.",
-  OAuthCallback: "Authentication callback failed. Please try signing in again.",
-  OAuthCallbackError: "Authentication callback failed. Please try signing in again.",
+  OAuthCallback:
+    "Authentication callback failed. Temporary sign-in cookies have been cleared—please try signing in again.",
+  OAuthCallbackError:
+    "Authentication callback failed. Temporary sign-in cookies have been cleared—please try signing in again.",
   OAuthAccountNotLinked:
     "This email is already linked to a different sign-in provider. Sign in with the original provider.",
-  Configuration: "Authentication is not fully configured on the server. Check OAuth environment variables.",
+  Configuration:
+    "Authentication could not be completed due to a server configuration or stale cookie issue. Retry sign-in, or verify AUTH_SECRET, AUTH_URL, and OAuth credentials.",
   Verification: "The verification link has expired or has already been used.",
 };
+
+export function isRecoverableAuthError(errorCode?: string | null): boolean {
+  if (!errorCode) return false;
+  return new Set([
+    "OAuthStateError",
+    "InvalidCheck",
+    "OAuthCallback",
+    "OAuthCallbackError",
+    "OAuthSignin",
+    "SessionExpired",
+    "Configuration",
+  ]).has(errorCode.trim());
+}
 
 export function getLoginErrorMessage(errorCode?: string | null): string | null {
   if (!errorCode) return null;

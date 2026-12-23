@@ -102,6 +102,22 @@ test("invalid quantities cannot silently open a full-sized trade through either 
   }
 });
 
+test("immediate broker fill replaces the setup risk/reward with the actual entry", { skip: !process.env.TEST_DATABASE_URL }, async (t) => {
+  process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+  const id = randomUUID();
+  t.mock.method(getBrokerConnector("ALPACA"), "submitOrder", async () =>
+    order("entry-" + id, "FILLED", 10, 105));
+  try {
+    await seedWatchlist(id);
+    const placed = await executeBrokerTrade(id, { quantity: 10 });
+    assert.ok(placed && "order" in placed);
+    assert.equal(placed.entry.riskRewardRatio, 1);
+    assert.equal(placed.entry.riskRewardMetrics?.entryPrice, 105);
+  } finally {
+    await (await getDb()).tradeLifecycleEntry.deleteMany({ where: { id } });
+  }
+});
+
 test("broker entry, partial fill, final fill, and exit reconcile before ledger movement", { skip: !process.env.TEST_DATABASE_URL }, async (t) => {
   process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
   const id = randomUUID();
@@ -126,12 +142,17 @@ test("broker entry, partial fill, final fill, and exit reconcile before ledger m
     assert.ok(partial && !("recordType" in partial));
     assert.equal(partial.brokerStatus, "PARTIALLY_FILLED");
     assert.equal(partial.quantity, 4);
+    assert.equal(partial.riskRewardMetrics?.entryPrice, 101);
 
     entry = order(entryOrderId, "FILLED", 10, 102);
     const filled = await syncBrokerTrade(id);
     assert.ok(filled && !("recordType" in filled));
     assert.equal(filled.brokerStatus, "FILLED");
     assert.equal(filled.entryPrice, 102);
+    const persisted = await (await getDb()).tradeLifecycleEntry.findUniqueOrThrow({ where: { id } });
+    const trade: TradeEntry = JSON.parse(persisted.payloadJson);
+    assert.equal(trade.riskRewardMetrics?.entryPrice, 102);
+    assert.equal(trade.riskRewardRatio?.toFixed(2), "1.86");
 
     const pending = await closeBrokerTrade(id, "Win", { exitPrice: 109 });
     assert.ok(pending && !("recordType" in pending));
@@ -1770,6 +1791,7 @@ test("unconfirmed broker exit and entry fill prices never substitute user exitPr
     const ledgerB = await syncBrokerTrade(idB);
     assert.ok(ledgerB && "recordType" in ledgerB);
     assert.equal(ledgerB.entryPrice, 102);
+    assert.equal(ledgerB.riskRewardMetrics?.entryPrice, 102);
     assert.equal(ledgerB.exitPrice, 115);
     assert.equal(ledgerB.profitLoss, 130);
   } finally {

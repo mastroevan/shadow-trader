@@ -71,20 +71,38 @@ SUPPORTED_PROVIDERS: dict[str, dict[str, Any]] = {
 }
 
 
+def provider_key(provider: str) -> str:
+    config = SUPPORTED_PROVIDERS[provider]
+    for field in ("env_key", "alt_env_key"):
+        if field in config and (value := os.getenv(config[field], "").strip()):
+            return value
+    return ""
+
+
 def get_available_providers() -> list[dict[str, Any]]:
     providers_list = []
     for pid, pdata in SUPPORTED_PROVIDERS.items():
-        has_key = bool(os.getenv(pdata["env_key"]))
-        if not has_key and "alt_env_key" in pdata:
-            has_key = bool(os.getenv(pdata["alt_env_key"]))
+        models = []
+        defaults = {}
+        for template in pdata["models"]:
+            tier = template["tier"]
+            try:
+                _, model, _ = resolve_provider_and_model(pid, requested_mode=tier)
+            except ValueError:
+                # Keep other tiers and providers available without exposing invalid settings.
+                defaults[f"default_{tier}"] = ""
+                continue
+            defaults[f"default_{tier}"] = model
+            if not any(item["id"] == model for item in models):
+                models.append(dict(template) if model == template["id"] else
+                              {"id": model, "name": model, "tier": tier})
 
         providers_list.append({
             "id": pid,
             "name": pdata["name"],
-            "is_configured": has_key,
-            "default_fast": pdata["default_fast"],
-            "default_deep": pdata["default_deep"],
-            "models": pdata["models"],
+            "is_configured": bool(provider_key(pid)),
+            **defaults,
+            "models": models,
         })
     return providers_list
 
@@ -120,7 +138,7 @@ def provider_http_error(provider: str, status: int) -> RuntimeError:
     # Provider bodies can echo credentials. Keep only safe fallback diagnostics.
     reason = {
         401: "invalid credentials",
-        403: "credentials lack access",
+        403: "access denied. Check project permissions and access to the selected model.",
         402: "billing required",
         429: "quota or rate limit exceeded",
     }.get(status, "upstream error")
@@ -145,9 +163,11 @@ def resolve_provider_and_model(
         model = validate_model_name(requested_model)
     else:
         if mode == "deep":
-            raw_model = os.getenv(f"{provider.upper()}_MODEL_DEEP", pdata["default_deep"])
+            env_value = os.getenv(f"{provider.upper()}_MODEL_DEEP")
+            raw_model = env_value.strip() if env_value and env_value.strip() else pdata["default_deep"]
         else:
-            raw_model = os.getenv(f"{provider.upper()}_MODEL_FAST", pdata["default_fast"])
+            env_value = os.getenv(f"{provider.upper()}_MODEL_FAST")
+            raw_model = env_value.strip() if env_value and env_value.strip() else pdata["default_fast"]
         model = validate_model_name(raw_model)
 
     if provider == "google":
@@ -179,7 +199,7 @@ def execute_llm_completion(
 
 
 def _call_openai(model: str, prompt: str, system_prompt: str, timeout: float) -> str:
-    api_key = os.getenv("OPENAI_API_KEY")
+    api_key = provider_key("openai")
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY is not configured.")
 
@@ -223,7 +243,7 @@ def _call_openai(model: str, prompt: str, system_prompt: str, timeout: float) ->
 
 
 def _call_anthropic(model: str, prompt: str, system_prompt: str, timeout: float) -> str:
-    api_key = os.getenv("ANTHROPIC_API_KEY")
+    api_key = provider_key("anthropic")
     if not api_key:
         raise RuntimeError("ANTHROPIC_API_KEY is not configured.")
 
@@ -264,7 +284,7 @@ def _call_anthropic(model: str, prompt: str, system_prompt: str, timeout: float)
 
 
 def _call_google_gemini(model: str, prompt: str, system_prompt: str, timeout: float) -> str:
-    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    api_key = provider_key("google")
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY or GOOGLE_API_KEY is not configured.")
 

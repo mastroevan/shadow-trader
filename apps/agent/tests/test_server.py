@@ -453,3 +453,67 @@ def test_google_defaults_and_retired_overrides_resolve_to_the_actual_model():
             assert get_selected_model("google") == (mode, current)
             assert resolve_provider_and_model("google", old)[1] == current
             assert resolve_provider_and_model("google", "custom-model")[1] == "custom-model"
+
+
+def test_comparison_registry_uses_resolved_models_and_deduplicates_tiers():
+    from providers import get_available_providers
+
+    with patch.dict(os.environ, {
+        "OPENAI_API_KEY": "configured", "OPENAI_MODEL_FAST": "custom-fast",
+        "OPENAI_MODEL_DEEP": "custom-deep", "ANTHROPIC_API_KEY": " ",
+        "GOOGLE_API_KEY": "configured", "GOOGLE_MODEL_FAST": "custom-google",
+        "GOOGLE_MODEL_DEEP": "custom-google",
+    }, clear=True):
+        registry = {p["id"]: p for p in get_available_providers()}
+        assert registry["openai"]["default_fast"] == "custom-fast"
+        assert registry["openai"]["default_deep"] == "custom-deep"
+        assert [m["id"] for m in registry["openai"]["models"]] == ["custom-fast", "custom-deep"]
+        assert not registry["anthropic"]["is_configured"]
+        assert registry["google"]["is_configured"]
+        assert [m["id"] for m in registry["google"]["models"]] == ["custom-google"]
+        os.environ["OPENAI_MODEL_DEEP"] = "invalid/model"
+        assert get_available_providers()[0]["default_deep"] == ""
+
+
+def test_default_comparison_uses_only_configured_fast_model_and_reports_access_failure():
+    from providers import provider_http_error
+    from server import CompareRequest, compare_models
+
+    with patch.dict(os.environ, {"OPENAI_API_KEY": "fake", "OPENAI_MODEL_FAST": "custom-fast"}, clear=True), \
+            patch("server.execute_llm_completion", side_effect=provider_http_error("OpenAI", 403)) as call:
+        result = compare_models(CompareRequest(analysis=AnalyzeRequest(symbol="NVDA", quote={"price": 120})))
+        assert call.call_count == 1
+        assert call.call_args.kwargs["model"] == "custom-fast"
+        item, = result["comparisons"]
+        assert not item["success"] and item["model"] == "custom-fast"
+        assert "403" in item["error"] and "project permissions" in item["error"]
+
+
+def test_blank_model_override_uses_default_and_invalid_config_does_not_break_health():
+    from agent import get_selected_model
+    from providers import resolve_provider_and_model
+
+    with patch.dict(
+        os.environ,
+        {
+            "OPENAI_API_KEY": "fake",
+            "OPENAI_MODEL_FAST": "   ",
+            "OPENAI_MODEL_DEEP": "gpt-5.4-mini",
+        },
+        clear=True,
+    ):
+        assert resolve_provider_and_model("openai", requested_mode="fast") == ("openai", "gpt-4o-mini", "fast")
+        assert get_selected_model("openai", mode="deep") == ("deep", "gpt-5.4-mini")
+
+    with patch.dict(
+        os.environ,
+        {
+            "SHADOW_TRADER_PROVIDER": "openai",
+            "OPENAI_MODEL_FAST": "invalid/model",
+        },
+        clear=True,
+    ):
+        data = health_check()
+        assert data["status"] == "ok"
+        assert data["provider"] == "openai"
+        assert data["model"] == ""

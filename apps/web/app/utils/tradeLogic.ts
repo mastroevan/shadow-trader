@@ -149,6 +149,7 @@ export function comparisonAnalysis(item: ModelComparisonItem, comparison: SetupC
     traceId: item.thesis.traceId,
     agentStatus: 'AI_AGENT',
     riskFields: item.riskFields ?? deriveTradeRiskFields(item.thesis, signalDetails),
+    riskRewardMetrics: item.riskRewardMetrics ?? item.thesis.setup?.calculatedRiskReward,
     quote: comparison.quote,
     candles: comparison.candles ?? [],
     signalDetails,
@@ -287,8 +288,9 @@ export function parseHoldingMinutes(entry: LedgerEntry): number | null {
   return null;
 }
 
-export function formatHoldingDuration(minutes: number): string {
-  if (!Number.isFinite(minutes) || minutes <= 0) return '0m';
+export function formatHoldingDuration(minutes?: number | null): string {
+  if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 0) return 'N/A';
+  if (minutes === 0) return '0m';
   const h = Math.floor(minutes / 60);
   const m = Math.round(minutes % 60);
   if (h > 0) return `${h}h ${m}m`;
@@ -316,7 +318,10 @@ export function getTrustLedgerInsights(entries: LedgerEntry[]): TrustLedgerInsig
       : 0;
   const stdDev = Math.sqrt(variance);
   const annualizationFactor = Math.sqrt(Math.min(closedTrades.length, 252));
-  const sharpeRatio = stdDev > 0 ? Number(((meanReturn / stdDev) * annualizationFactor).toFixed(2)) : 0;
+  const sharpeRatio =
+    pnlList.length > 1 && stdDev > 0
+      ? Number(((meanReturn / stdDev) * annualizationFactor).toFixed(2))
+      : null;
 
   const downsideVariance =
     pnlList.length > 0
@@ -324,11 +329,18 @@ export function getTrustLedgerInsights(entries: LedgerEntry[]): TrustLedgerInsig
       : 0;
   const downsideStdDev = Math.sqrt(downsideVariance);
   const sortinoRatio =
-    downsideStdDev > 0 ? Number(((meanReturn / downsideStdDev) * annualizationFactor).toFixed(2)) : 0;
+    pnlList.length > 1 && downsideStdDev > 0
+      ? Number(((meanReturn / downsideStdDev) * annualizationFactor).toFixed(2))
+      : null;
 
   const grossWins = winAmounts.reduce((sum, val) => sum + val, 0);
   const grossLosses = Math.abs(lossAmounts.reduce((sum, val) => sum + val, 0));
-  const profitFactor = grossLosses > 0 ? Number((grossWins / grossLosses).toFixed(2)) : (grossWins > 0 ? 99.9 : 0);
+  const profitFactor =
+    closedTrades.length === 0
+      ? null
+      : grossLosses > 0
+        ? Number((grossWins / grossLosses).toFixed(2))
+        : null;
 
   // Chronological curve
   const sortedTrades = [...closedTrades].sort((a, b) => {
@@ -370,9 +382,9 @@ export function getTrustLedgerInsights(entries: LedgerEntry[]): TrustLedgerInsig
   return {
     totalWins: wins.length,
     totalLosses: losses.length,
-    winRate: closedTrades.length > 0 ? (wins.length / closedTrades.length) * 100 : 0,
-    averageWin: averageNumbers(winAmounts),
-    averageLoss: averageNumbers(lossAmounts),
+    winRate: closedTrades.length > 0 ? (wins.length / closedTrades.length) * 100 : null,
+    averageWin: winAmounts.length > 0 ? averageNumbers(winAmounts) : null,
+    averageLoss: lossAmounts.length > 0 ? averageNumbers(lossAmounts) : null,
     totalProfitLoss,
     lossCountByTriggerType: countBy(losses, (entry) => entry.triggerType ?? 'Unknown'),
     lossesMissingVolume: losses.filter((entry) => entry.volumeConfirmation !== true).length,
@@ -383,8 +395,8 @@ export function getTrustLedgerInsights(entries: LedgerEntry[]): TrustLedgerInsig
     sortinoRatio,
     maxDrawdown: Number(maxDrawdown.toFixed(2)),
     maxDrawdownPercent: Number(maxDrawdownPercent.toFixed(1)),
-    averageWinHoldingTimeMinutes: averageNumbers(winDurations),
-    averageLossHoldingTimeMinutes: averageNumbers(lossDurations),
+    averageWinHoldingTimeMinutes: winDurations.length > 0 ? averageNumbers(winDurations) : null,
+    averageLossHoldingTimeMinutes: lossDurations.length > 0 ? averageNumbers(lossDurations) : null,
     profitFactor,
   };
 }

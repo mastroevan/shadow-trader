@@ -178,8 +178,9 @@ def health_check(response: Response = None):
     try:
         provider, selected_model, mode = resolve_provider_and_model()
     except ValueError:
-        provider = os.getenv("SHADOW_TRADER_PROVIDER", "openai").lower()
-        mode, selected_model = get_mode_and_model()
+        provider = (os.getenv("SHADOW_TRADER_PROVIDER") or "openai").strip().lower()
+        mode = (os.getenv("SHADOW_TRADER_MODE") or "fast").strip().lower()
+        selected_model = ""
 
     return {
         "status": "ok",
@@ -244,10 +245,11 @@ MAX_COMPARE_TARGETS = 5
 @app.post("/analyze/compare", dependencies=[Depends(require_agent_key)])
 def compare_models(request: CompareRequest):
     targets = request.targets or [
-        CompareTarget(provider="openai", model="gpt-4o-mini"),
-        CompareTarget(provider="anthropic", model="claude-haiku-4-5-20251001"),
-        CompareTarget(provider="google", model="gemini-3.5-flash-lite"),
+        CompareTarget(provider=p["id"], model=p["default_fast"])
+        for p in get_available_providers() if p["is_configured"] and p["default_fast"]
     ]
+    if not targets:
+        raise HTTPException(status_code=400, detail="No fast models configured for comparison.")
 
     if len(targets) > MAX_COMPARE_TARGETS:
         raise HTTPException(
@@ -268,6 +270,7 @@ def compare_models(request: CompareRequest):
         sub_req.provider = target.provider
         sub_req.model = target.model
 
+        model = target.model or "default"
         try:
             provider, model, _mode = resolve_provider_and_model(
                 target.provider,
@@ -293,7 +296,7 @@ def compare_models(request: CompareRequest):
             error_text = err.detail if isinstance(err, HTTPException) else str(err)
             return {
                 "provider": target.provider,
-                "model": target.model or "default",
+                "model": model,
                 "success": False,
                 "error": sanitize_error_text(str(error_text)),
             }

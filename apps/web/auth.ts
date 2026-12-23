@@ -51,5 +51,6 @@ export const { handlers, auth, signIn } = NextAuth({
   },
   pages: {
     signIn: "/login",
+    error: "/login",
   },
 });

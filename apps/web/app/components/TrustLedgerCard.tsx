@@ -1,9 +1,10 @@
-import React from 'react';
-import { LineChart as ChartIcon, ShieldCheck, Trash2, TrendingUp } from 'lucide-react';
+import React, { useId } from 'react';
+import { Minus, ShieldCheck, Trash2, TrendingDown, TrendingUp } from 'lucide-react';
 import {
   Area,
   AreaChart,
   CartesianGrid,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -11,7 +12,17 @@ import {
 } from 'recharts';
 import { CARD_CLASS, INNER_CARD_CLASS } from '../constants';
 import { LedgerEntry } from '../types';
-import { formatCurrency, formatDate, formatNumber } from '../utils/formatters';
+import {
+  compactCurrency,
+  formatCurrency,
+  formatDate,
+  formatMetricRatio,
+  formatPercentValue,
+  formatRiskReward,
+  formatSignedCurrency,
+  getEquityPerformanceTone,
+  pluralize,
+} from '../utils/formatters';
 import { formatCountMap, formatHoldingDuration, getTrustLedgerInsights } from '../utils/tradeLogic';
 import { DisclosureBlock } from './ui/Blocks';
 import { EmptyState } from './ui/EmptyState';
@@ -30,7 +41,15 @@ export function TrustLedgerCard({
   onDeleteEntry: (id: string) => void;
   deletingId: string | null;
 }) {
+  const gradientId = `pnlGrad-${useId().replace(/:/g, '')}`;
   const insights = getTrustLedgerInsights(entries);
+  const pnlTone = getEquityPerformanceTone(insights.totalProfitLoss);
+  const ToneIcon =
+    pnlTone.direction === 'positive'
+      ? TrendingUp
+      : pnlTone.direction === 'negative'
+        ? TrendingDown
+        : Minus;
 
   return (
     <section className={CARD_CLASS}>
@@ -66,8 +85,8 @@ export function TrustLedgerCard({
       <div className="mt-6 grid gap-3 md:grid-cols-4">
         <MiniStat label="Wins" value={String(insights.totalWins)} />
         <MiniStat label="Losses" value={String(insights.totalLosses)} />
-        <MiniStat label="Win Rate" value={`${insights.winRate.toFixed(1)}%`} />
-        <MiniStat label="Total P/L" value={formatCurrency(insights.totalProfitLoss)} />
+        <MiniStat label="Win Rate" value={formatPercentValue(insights.winRate, 1)} />
+        <MiniStat label="Total P/L" value={formatSignedCurrency(insights.totalProfitLoss)} />
         <MiniStat label="Avg Win" value={formatCurrency(insights.averageWin)} />
         <MiniStat label="Avg Loss" value={formatCurrency(insights.averageLoss)} />
         <MiniStat label="Losses No Volume" value={String(insights.lossesMissingVolume)} />
@@ -75,9 +94,9 @@ export function TrustLedgerCard({
       </div>
 
       <div className="mt-4 grid gap-3 md:grid-cols-3 lg:grid-cols-6">
-        <MiniStat label="Sharpe Ratio" value={String(insights.sharpeRatio)} />
-        <MiniStat label="Sortino Ratio" value={String(insights.sortinoRatio)} />
-        <MiniStat label="Profit Factor" value={`${insights.profitFactor.toFixed(2)}x`} />
+        <MiniStat label="Sharpe Ratio" value={formatMetricRatio(insights.sharpeRatio)} />
+        <MiniStat label="Sortino Ratio" value={formatMetricRatio(insights.sortinoRatio)} />
+        <MiniStat label="Profit Factor" value={formatMetricRatio(insights.profitFactor, 'x')} />
         <MiniStat
           label="Max Drawdown"
           value={`${formatCurrency(insights.maxDrawdown)} (${insights.maxDrawdownPercent.toFixed(1)}%)`}
@@ -94,37 +113,50 @@ export function TrustLedgerCard({
 
       {insights.cumulativePnlCurve.length > 0 && (
         <div className="mt-6 rounded-lg border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
-          <div className="mb-3 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <TrendingUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <ToneIcon className={`h-4 w-4 ${pnlTone.textClass}`} aria-hidden="true" />
               <h4 className="text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-300">
-                Cumulative P&L Curve
+                Cumulative P&amp;L Curve
               </h4>
+              <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${pnlTone.badgeClass}`}>
+                {pnlTone.label} ({formatSignedCurrency(insights.totalProfitLoss)})
+              </span>
             </div>
-            <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
-              {insights.cumulativePnlCurve.length} closed trades
+            <span className="text-xs font-semibold tabular-nums text-zinc-500 dark:text-zinc-400">
+              {pluralize(insights.cumulativePnlCurve.length, 'closed trade')}
             </span>
           </div>
 
-          <div className="h-56 w-full">
+          <div
+            role="img"
+            aria-label={`Cumulative profit and loss curve: ${pnlTone.label} performance at ${formatSignedCurrency(insights.totalProfitLoss)} across ${pluralize(insights.cumulativePnlCurve.length, 'closed trade')}.`}
+            className="h-56 w-full"
+          >
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={insights.cumulativePnlCurve} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+              <AreaChart data={insights.cumulativePnlCurve} margin={{ top: 10, right: 12, left: 8, bottom: 0 }}>
                 <defs>
-                  <linearGradient id="pnlGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.4} />
-                    <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
+                  <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor={pnlTone.fill} stopOpacity={0.35} />
+                    <stop offset="95%" stopColor={pnlTone.fill} stopOpacity={0.02} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
+                <CartesianGrid strokeDasharray="3 3" opacity={0.18} />
                 <XAxis
                   dataKey="tradeNumber"
                   tick={{ fontSize: 11 }}
                   tickFormatter={(val) => `#${val}`}
                 />
                 <YAxis
+                  width={68}
                   tick={{ fontSize: 11 }}
-                  tickFormatter={(val) => `$${val}`}
+                  tickFormatter={(val) =>
+                    Math.abs(Number(val)) >= 100_000
+                      ? compactCurrency(Number(val))
+                      : formatCurrency(Number(val))
+                  }
                 />
+                <ReferenceLine y={0} stroke="#71717a" strokeDasharray="4 4" strokeOpacity={0.65} />
                 <Tooltip
                   content={({ active, payload }) => {
                     if (active && payload && payload.length) {
@@ -134,13 +166,21 @@ export function TrustLedgerCard({
                           <p className="font-bold text-zinc-900 dark:text-zinc-100">
                             Trade #{data.tradeNumber}: {data.symbol} ({data.date})
                           </p>
-                          <p className={`mt-1 font-semibold ${data.tradePnl >= 0 ? 'text-emerald-600' : 'text-red-500'}`}>
-                            Trade P&L: {formatCurrency(data.tradePnl)}
+                          <p
+                            className={`mt-1 font-semibold tabular-nums ${
+                              data.tradePnl > 0
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : data.tradePnl < 0
+                                  ? 'text-red-700 dark:text-red-400'
+                                  : 'text-zinc-700 dark:text-zinc-300'
+                            }`}
+                          >
+                            Trade P&amp;L: {formatSignedCurrency(data.tradePnl)}
                           </p>
-                          <p className="font-semibold text-zinc-700 dark:text-zinc-300">
-                            Cumulative: {formatCurrency(data.cumulativePnl)}
+                          <p className={`font-semibold tabular-nums ${pnlTone.textClass}`}>
+                            Cumulative: {formatSignedCurrency(data.cumulativePnl)}
                           </p>
-                          <p className="text-zinc-500 dark:text-zinc-400">
+                          <p className="tabular-nums text-zinc-600 dark:text-zinc-400">
                             Drawdown: {formatCurrency(data.drawdown)} ({data.drawdownPercent}%)
                           </p>
                         </div>
@@ -150,12 +190,13 @@ export function TrustLedgerCard({
                   }}
                 />
                 <Area
-                  type="monotone"
+                  type="linear"
                   dataKey="cumulativePnl"
-                  stroke="#10b981"
+                  stroke={pnlTone.stroke}
                   strokeWidth={2}
                   fillOpacity={1}
-                  fill="url(#pnlGrad)"
+                  fill={`url(#${gradientId})`}
+                  isAnimationActive={false}
                 />
               </AreaChart>
             </ResponsiveContainer>
@@ -226,7 +267,7 @@ export function TrustLedgerCard({
               </div>
 
               <div className="mt-4 grid gap-3 md:grid-cols-5">
-                <MiniStat label="R/R" value={formatNumber(entry.riskRewardRatio)} />
+                <MiniStat label="R/R" value={formatRiskReward(entry.riskRewardRatio)} />
                 <MiniStat
                   label="Size"
                   value={

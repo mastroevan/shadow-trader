@@ -33,6 +33,7 @@ import {
   KIND_PAPER_TRADE,
   listRecentClosedTradesForSymbol,
   WatchlistConflictError,
+  withBrokerRiskReward,
   withPaperTradeProfit,
   type LedgerEntry,
   type TradeEntry,
@@ -2636,6 +2637,7 @@ async function reconcilePostFinalizationLedger(
       };
     }
 
+    nextLedger = withBrokerRiskReward(nextLedger);
     const updated = await db.tradeLifecycleEntry.updateMany({
       where: {
         id: tradeId,

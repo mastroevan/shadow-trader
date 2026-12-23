@@ -109,12 +109,14 @@ export const backtestRunBodySchema = z.object({
   assetClass: z.enum(["stock", "crypto"]).optional(),
   strategy: z.enum(["BREAKOUT_MOMENTUM", "VWAP_PULLBACK", "MEAN_REVERSION"]).optional(),
   lookbackDays: finiteNumber
+    .refine(Number.isInteger, { message: "lookbackDays must be a whole number." })
     .refine((v) => v >= 7 && v <= 365, {
       message: "lookbackDays must be between 7 and 365.",
     })
     .optional(),
   timeframe: z.enum(["1m", "5m", "15m", "1h", "1d"]).optional(),
   initialCapital: finiteNumber
+    .refine((v) => Number(v.toFixed(2)) === v, { message: "initialCapital must have at most two decimal places." })
     .refine((v) => v >= 100 && v <= 100_000_000, {
       message: "initialCapital must be between 100 and 100,000,000.",
     })
