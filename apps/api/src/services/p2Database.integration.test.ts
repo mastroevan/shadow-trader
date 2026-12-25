@@ -1,3 +1,6 @@
+import { automationStatus, runPaperScan, setAutomationMode, startAutomationScheduler, stopAutomationScheduler } from "./automationScheduler";
+import { openAutonomousPaperTrade, skipPendingWatchlistConfirmation } from "./watchlist";
+
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -626,7 +629,9 @@ test("legacy database with historical BrokerOrder/TradingControl migration deplo
     await t.test("read-only migration audit reports extra migrations and legacy tables", async () => {
       const { stdout } = await execFileAsync("npm", ["run", "--silent", "db:audit:migrations"], options);
       const report = JSON.parse(stdout);
-      assert.equal(report.migrations.length, 4);
+      assert.equal(report.migrations.length, 5);
+      assert.ok(report.migrations.some((row: { migration_name: string; classification: string }) =>
+        row.migration_name === "20261223150000_adaptive_strategy_engine" && row.classification === "TRACKED_IN_REPO"));
       assert.ok(report.migrations.some((row: { classification: string }) =>
         row.classification === "HISTORICAL_EXTRA_MIGRATION"));
       for (const name of ["TradingControl", "BrokerOrder"]) {
@@ -886,4 +891,234 @@ test("API image starts Node directly so the process handles Docker stop", async 
   const cmd = dockerfile.trim().split("\n").at(-1)!;
   assert.match(cmd, /^CMD /);
   assert.deepEqual(JSON.parse(cmd.slice(4)), ["node", "dist/index.js"]);
+});
+
+test("local automatic paper trading", databaseTest, async (t) => {
+  await isolatedDatabase(t);
+  const rows = (await getDb()).tradeLifecycleEntry;
+  const env = { AUTOMATION_ENABLED: "true", AUTOMATION_INTERVAL_MS: "60000",
+    FINNHUB_API_KEY: "offline", ALPACA_EXECUTION_MODE: "paper", COINBASE_EXECUTION_MODE: "paper" };
+  const previous = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  Object.assign(process.env, env);
+  t.after(async () => {
+    await stopAutomationScheduler();
+    for (const [k, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[k];
+      else process.env[k] = value;
+    }
+  });
+  const seed = async (symbol: string, extra = {}) => {
+    const row = setupRow(symbol);
+    row.payloadJson = JSON.stringify({ ...JSON.parse(row.payloadJson), entryPriceSource: "explicit",
+      gateStatus: "APPROVED", positionSize: 999, ...extra });
+    await rows.create({ data: row });
+    return row.id;
+  };
+  const prices = new Map<string, number>();
+  let age = 0;
+  let beforeQuote: (() => Promise<void>) | undefined;
+  const http = fetch;
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    if (String(input).startsWith("http://127.0.0.1:")) return http(input, init);
+    const url = new URL(input);
+    assert.equal(url.hostname, "finnhub.io");
+    await beforeQuote?.();
+    return Response.json({ c: prices.get(url.searchParams.get("symbol")!) ?? 100,
+      pc: 99, t: Math.floor(Date.now() / 1000) - age });
+  });
+  const broker = getBrokerConnector("ALPACA");
+  const submit = t.mock.method(broker, "submitOrder", async () => { throw new Error("unexpected broker"); });
+  const close = t.mock.method(broker, "closePosition", async () => { throw new Error("unexpected broker"); });
+  const sync = t.mock.method(broker, "getOrder", async () => { throw new Error("unexpected broker"); });
+  startAutomationScheduler();
+  const defaultBudget = { capital: 10000, dailyLoss: 500, totalLoss: 2000 };
+  const arm = () =>
+    setAutomationMode(
+      "automatic",
+      automationStatus().revision,
+      automationStatus().budget ? undefined : defaultBudget
+    );
+  await t.test("authenticated toggle starts in review and rejects invalid, unbudgeted, or stale modes", async () => {
+    assert.equal(automationStatus().mode, "review");
+    await withServer(async base => {
+      const key = randomUUID();
+      process.env.INTERNAL_API_KEY = key;
+      const post = (mode: string, revision: string, token: string = key, budget?: typeof defaultBudget) => fetch(base + "/api/automation/mode", {
+        method: "POST", headers: { "content-type": "application/json", "x-api-key": token },
+        body: JSON.stringify({ mode, revision, ...(budget ? { budget } : {}) }),
+      });
+      const rev = automationStatus().revision;
+      assert.equal((await post("automatic", rev, "wrong")).status, 401);
+      assert.equal((await post("live", rev)).status, 400);
+      // Automatic activation without configured account limits MUST fail closed
+      assert.equal((await post("automatic", rev)).status, 409);
+      assert.equal((await post("automatic", rev, key, defaultBudget)).status, 200);
+      assert.equal((await post("review", rev)).status, 409);
+      assert.equal((await post("stopped", rev)).status, 200);
+      assert.equal((await http(base + "/api/automation/run", { method: "POST", headers: { "x-api-key": key } })).status, 409);
+    });
+  });
+  await t.test("live configuration and disabled scheduler cannot arm paper entries", async () => {
+    process.env.COINBASE_EXECUTION_MODE = "live";
+    assert.equal(await arm(), null);
+    assert.equal(runPaperScan(), null);
+    process.env.COINBASE_EXECUTION_MODE = "paper";
+    process.env.AUTOMATION_ENABLED = "false";
+    assert.equal(await arm(), null);
+    process.env.AUTOMATION_ENABLED = "true";
+    assert.ok(await arm());
+  });
+  await t.test("overlapping scans open once at the quote with server sizing, then close at target", async () => {
+    const id = await seed("NVDA");
+    const first = runPaperScan();
+    assert.equal(first, runPaperScan());
+    assert.equal((await first)?.actions[0]?.type, "PAPER_OPENED");
+    const opened = await rows.findUniqueOrThrow({ where: { id } });
+    assert.equal(opened.kind, "PAPER_TRADE");
+    const trade = JSON.parse(opened.payloadJson);
+    assert.equal(trade.quantity, 20);
+    assert.equal(trade.entryPrice, 100);
+    assert.equal(trade.brokerOrderId, undefined);
+    prices.set("NVDA", 116);
+    assert.equal((await runPaperScan())?.actions[0]?.type, "EXIT_TRIGGERED");
+    assert.equal((await rows.findUniqueOrThrow({ where: { id } })).kind, "LEDGER");
+    assert.equal((await runPaperScan())?.actions.length, 0);
+  });
+  await t.test("stop loss closes once and the latest loss blocks a new setup", async () => {
+    await seed("TSLA");
+    await runPaperScan();
+    prices.set("TSLA", 94);
+    assert.equal((await runPaperScan())?.actions[0]?.type, "STOP_LOSS_HIT");
+    prices.set("TSLA", 100);
+    await seed("TSLA");
+    assert.equal((await runPaperScan())?.actions[0]?.type, "ENTRY_TRIGGER_INVALID");
+    assert.equal(await rows.count({ where: { kind: "PAPER_TRADE" } }), 0);
+    await rows.deleteMany({});
+  });
+  await t.test("rejected, neutral, proof, avoided and broker records do not open or prompt", async () => {
+    await seed("AAPL", { gateStatus: "REJECTED" });
+    await seed("IBM", { direction: "NEUTRAL" });
+    await seed("AMD", { proofKind: "demo" });
+    await seed("SHOP", { suggestedAction: "AVOID" });
+    await seed("META", { brokerSimulated: false });
+    await seed("QCOM", { triggerType: "NO_TRADE" });
+    await runPaperScan();
+    await setAutomationMode("review", automationStatus().revision);
+    await runPaperScan();
+    assert.equal(await rows.count({ where: { status: "Watching" } }), 6);
+    await rows.deleteMany({});
+  });
+  await t.test("skipping review suppresses repeated triggers and automatic re-entry", async () => {
+    const id = await seed("AAPL");
+    assert.equal((await runPaperScan())?.actions[0]?.type, "ENTRY_TRIGGERED");
+    await skipPendingWatchlistConfirmation(id);
+    assert.equal((await runPaperScan())?.actions.length, 0);
+    await arm();
+    assert.equal((await runPaperScan())?.actions.length, 0);
+    await rows.deleteMany({});
+  });
+  await t.test("stale quotes and adverse trigger prices cannot use earlier approval", async () => {
+    await seed("AAPL");
+    age = 300;
+    assert.equal((await runPaperScan())?.errors.length, 1);
+    age = 0;
+    prices.set("AAPL", 114);
+    assert.equal((await runPaperScan())?.actions[0]?.type, "ENTRY_TRIGGER_INVALID");
+    assert.equal(await rows.count({ where: { kind: "PAPER_TRADE" } }), 0);
+    await rows.deleteMany({});
+  });
+  await t.test("a trade edited during quote retrieval cannot be marked or closed by the old scan", async () => {
+    const id = await seed("INTC");
+    await runPaperScan();
+    prices.set("INTC", 116);
+    beforeQuote = async () => {
+      await rows.update({ where: { id }, data: { updatedAt: new Date(Date.now() + 1000) } });
+    };
+    const result = await runPaperScan();
+    beforeQuote = undefined;
+    assert.equal(result?.errors.length, 0);
+    const trade = await rows.findUniqueOrThrow({ where: { id } });
+    assert.equal(trade.kind, "PAPER_TRADE");
+    assert.equal(JSON.parse(trade.payloadJson).currentPrice, 100);
+    await rows.deleteMany({});
+  });
+  await t.test("emergency stop invalidates an in-flight quote and stale re-arm requests", async () => {
+    await seed("MSFT");
+    const old = automationStatus().revision;
+    let stop: ReturnType<typeof setAutomationMode> | undefined;
+    beforeQuote = async () => { stop = setAutomationMode("stopped", old); };
+    await runPaperScan();
+    await stop;
+    beforeQuote = undefined;
+    assert.equal(automationStatus().mode, "stopped");
+    assert.equal(await setAutomationMode("automatic", old), null);
+    assert.equal(await rows.count({ where: { kind: "PAPER_TRADE" } }), 0);
+    await rows.deleteMany({});
+    await arm();
+  });
+  await t.test("alias collisions and concurrent workers produce one paper trade", async () => {
+    await seed("BTC/USD");
+    await seed("BTC-USD");
+    const entries = await listWatchlistEntries();
+    const results = await Promise.all(entries.map(entry => openAutonomousPaperTrade(entry, 100, "test", () => true)));
+    assert.equal(results.filter(Boolean).length, 1);
+    assert.equal(await rows.count({ where: { kind: "PAPER_TRADE" } }), 1);
+    await rows.deleteMany({});
+  });
+  await t.test("paper scheduler never marks, syncs or closes a broker trade", async () => {
+    const row = setupRow("AMD");
+    const payloadJson = JSON.stringify({ ...JSON.parse(row.payloadJson), status: "Triggered",
+      brokerOrderId: "fixture", brokerStatus: "SUBMITTED", quantity: 3 });
+    await rows.create({ data: { ...row, kind: "PAPER_TRADE", status: "Triggered", payloadJson } });
+    await runPaperScan();
+    assert.equal((await rows.findUniqueOrThrow({ where: { id: row.id } })).payloadJson, payloadJson);
+    assert.equal(submit.mock.callCount() + sync.mock.callCount() + close.mock.callCount(), 0);
+  });
+});
+
+test("research screens both markets, limits paid calls and fills within shared loss limits", databaseTest, async t => {
+  await isolatedDatabase(t);
+  const { research } = await import("./paperResearch");
+  const limits = { capital: 10000, dailyLoss: 10, totalLoss: 100 };
+  const calls: string[] = [];
+  const classes = new Set<string>();
+  const feeds: NonNullable<Parameters<typeof research>[2]> = {
+    async snapshot(instrument) {
+      classes.add(instrument.assetClass);
+      return {
+        instrument, news: [], technicals: null,
+        quote: { price:100, timestamp:Date.now()/1000 } as import("../types/market").MarketQuote,
+        candles: Array.from({length:30}, (_,i)=>({ timestamp:Date.now()/1000-(31-i)*300,
+          open:60+i, close:60+i, high:61+i, low:59+i, volume:i===29 ? (instrument.symbol==="BTC-USD" ? 400 : 200) : 100 })),
+      };
+    },
+    async analyze({symbol}) {
+      calls.push(symbol);
+      return { meta:{symbol}, agentStatus:"AI_AGENT", news:[], quote:{price:100,timestamp:Date.now()/1000},
+        riskRewardMetrics:{status:"VALID",entryPrice:100,entrySource:"entryZone",stopLoss:95,takeProfit:115},
+        riskFields:{triggerType:"BREAKOUT",volumeRatio:3,trendStrength:1,volumeConfirmation:true},
+        thesis:{confidenceScore:0.95,direction:"BULLISH", suggestedAction:"WATCH",thesis:"test"}
+      } as unknown as import("./setupAnalysis").SetupAnalysisResult;
+    },
+  };
+  assert.equal((await research(limits,()=>false,feeds)).analyzed,0);
+  const fallback = await research(limits,()=>true,{...feeds, async analyze(input) {
+    return {...await feeds.analyze(input), agentStatus: "RULE_BASED_FALLBACK" as const};
+  }});
+  assert.equal(fallback.analyzed,2);
+  assert.deepEqual(fallback.added,[]);
+  calls.length = 0;
+  const result = await research(limits,()=>true,feeds);
+  assert.deepEqual([...classes].sort(),["crypto","stock"]);
+  assert.equal(calls.length,2);
+  assert.equal(result.added.length,2,JSON.stringify(result));
+  assert.ok(result.added.includes("BTC/USD"));
+  assert.ok(result.added.some(symbol => !symbol.includes("/")));
+  const saved = await listWatchlistEntries();
+  assert.equal(await openAutonomousPaperTrade(saved[0],100,"test",()=>true),null);
+  await Promise.all(saved.map(e=>openAutonomousPaperTrade(e,100,"test",()=>true,limits)));
+  const opened = await listTradeEntries();
+  assert.equal(opened.length,1);
+  assert.equal(opened[0].quantity,2);
+  assert.equal((await research(limits,()=>true,feeds)).limited,true);
 });

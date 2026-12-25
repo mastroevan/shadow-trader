@@ -94,6 +94,36 @@ Open [http://localhost:3000](http://localhost:3000) and sign in with an allowlis
    - Open a risk-sized paper trade (or preview + confirm a simulated/broker order), update mark-to-market prices, and close to the Trust Ledger.
    - Background automation (`AUTOMATION_ENABLED=false`) and startup scanning (`STARTUP_SCAN_ENABLED=false`) are disabled by default in `.env.example` and `render.yaml`; trigger automation manually via `POST /api/automation/run` or opt in via env vars.
 
+## Local autonomous paper trading
+
+Use one API instance and a dedicated, migrated paper database. Keep the internal API key configured on the API and web proxy. From `apps/api` on the local Mac, start the API with the following overrides after starting the agent.
+
+```bash
+DATABASE_URL="postgresql://$(whoami)@localhost:5432/shadow_trader_paper?schema=public" \
+PORT=3001 AGENT_URL=http://127.0.0.1:8000/analyze \
+DB_AUTO_INIT_SCHEMA=false STARTUP_SCAN_ENABLED=false \
+AUTOMATION_ENABLED=true AUTOMATION_INTERVAL_MS=60000 \
+ALPACA_EXECUTION_MODE=paper COINBASE_EXECUTION_MODE=paper \
+npm run dev
+```
+
+Start the web app and sign in. Check the watchlist before enabling **Auto paper entries**. The switch affects all eligible watched symbols on this API. The server polls even with the browser closed. Keep the Mac awake and the API running. The default interval is 15 minutes and the minimum is one minute. Price moves between polls may be missed.
+
+- **Review** is the startup mode. Approved triggers require confirmation. Local paper positions still receive automatic marks and exits.
+- **Auto paper entries** opens eligible watchlist setups at the observed quote with server-calculated sizing and closes local paper positions at the observed stop or target crossing. The scheduler never submits broker orders. Proof records and broker positions are excluded.
+- **Emergency stop** pauses entries, marks and exits. It leaves positions open. **Resume review** restores monitoring. Restarting the API also restores review mode when scheduling is enabled. For a persistent shutdown, set `AUTOMATION_ENABLED=false` and restart the API.
+- **Last scan** shows activity and errors. Quotes older than two minutes are rejected. The gate checks the current price and cooldown against the saved setup, including saved confidence, volume and trend. Refresh the analysis to update these signals. Watchlist-only mode does not discover symbols or repeatedly call the AI. Skipped setups need a new watchlist submission. Pending reviews remain manual.
+
+### Autonomous paper research
+
+In review mode, expand **Set up autonomous research**. Enter simulated capital, a daily loss limit, and a total loss limit in USD. Select **Start paper research**. This arms automatic entries for eligible existing watchlist setups too. No deposit or brokerage connection is needed.
+
+- The first screen starts immediately. Another is due every 15 minutes on the next scheduler tick. Each cycle considers up to 32 configured candidates, ranks those passing volume and trend checks by trend strength times relative volume capped at 3×, and requests up to two AI analyses. Continuous use can make up to 192 billable analyses per 24 hours. The score measures signal strength and does not estimate profits.
+- The default universe includes NVDA, AAPL, MSFT, TSLA, META, AMZN, GOOGL, AMD, NFLX, AVGO, JPM and DIS, plus USD pairs for BTC, ETH, SOL, LTC, LINK, ADA, AVAX and DOGE. Override the stock and crypto lists using `STARTUP_SCAN_STOCK_TICKERS` and `STARTUP_SCAN_CRYPTO_TICKERS`. Leave the separate startup scanner disabled.
+- Only fresh AI setups passing the risk gate can join automatically. Research may replace rejected watches or refresh its own records. Skips, pending reviews, open trades and manually approved setups are protected. Research approvals expire for automation after 15 minutes. A card can remain visible after expiry. Entry checks use the saved levels and a fresh quote. Natural language conditions are not individually interpreted at execution.
+- Automatic sizing respects the original gate, remaining simulated capital, 1% of starting capital per position, remaining loss budgets and open exposure. Remaining capital subtracts historical losses and open entry value. Wins do not refill risk allowances. Both budgets reserve the greater of stop risk and current unrealized loss per position. Daily losses reset at midnight UTC. Total losses cover all retained closed trades in this database, including earlier tests, excluding proofs. Deleting ledger records changes these calculations.
+- Limits block new autonomous positions. They do not force liquidation or guarantee a maximum loss. Manual actions are separate. Scheduled marks and exits continue in review. Emergency stop pauses monitoring too. Turning automatic entries back on in the same session resumes configured research. An API restart clears the settings and disarms entries. Re-enter limits to restart research.
+
 ## Historical Backtesting
 
 Open **Backtest** to replay `Breakout Momentum`, `VWAP Pullback`, or `Mean Reversion` against historical market candles (Yahoo Finance Chart API for stocks; Coinbase Exchange with bounded pagination for crypto):

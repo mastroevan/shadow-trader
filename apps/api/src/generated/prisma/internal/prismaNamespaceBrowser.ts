@@ -52,7 +52,15 @@ export const AnyNull = runtime.AnyNull
 
 export const ModelName = {
   TradeLifecycleEntry: 'TradeLifecycleEntry',
-  ThesisRecord: 'ThesisRecord'
+  ThesisRecord: 'ThesisRecord',
+  TradeIntelligenceRecord: 'TradeIntelligenceRecord',
+  AutonomousAccountConfig: 'AutonomousAccountConfig',
+  StrategyProfile: 'StrategyProfile',
+  OptimizationActivityEvent: 'OptimizationActivityEvent',
+  AutonomousDecisionAudit: 'AutonomousDecisionAudit',
+  PortfolioEquitySnapshot: 'PortfolioEquitySnapshot',
+  AiUsageLedger: 'AiUsageLedger',
+  ShadowTradeEvaluation: 'ShadowTradeEvaluation'
 } as const
 
 export type ModelName = (typeof ModelName)[keyof typeof ModelName]
@@ -95,6 +103,207 @@ export const ThesisRecordScalarFieldEnum = {
 } as const
 
 export type ThesisRecordScalarFieldEnum = (typeof ThesisRecordScalarFieldEnum)[keyof typeof ThesisRecordScalarFieldEnum]
+
+
+export const TradeIntelligenceRecordScalarFieldEnum = {
+  id: 'id',
+  tradeId: 'tradeId',
+  thesisId: 'thesisId',
+  traceId: 'traceId',
+  symbol: 'symbol',
+  assetClass: 'assetClass',
+  origin: 'origin',
+  status: 'status',
+  strategyId: 'strategyId',
+  strategyVersion: 'strategyVersion',
+  setupType: 'setupType',
+  direction: 'direction',
+  tradingStyle: 'tradingStyle',
+  timeframe: 'timeframe',
+  marketRegime: 'marketRegime',
+  aiProvider: 'aiProvider',
+  aiModel: 'aiModel',
+  aiConfidence: 'aiConfidence',
+  entryPrice: 'entryPrice',
+  stopLoss: 'stopLoss',
+  takeProfit: 'takeProfit',
+  calculatedRiskReward: 'calculatedRiskReward',
+  positionSize: 'positionSize',
+  simulatedCapitalAtEntry: 'simulatedCapitalAtEntry',
+  plannedDollarRisk: 'plannedDollarRisk',
+  optimizationScore: 'optimizationScore',
+  optimizationPolicyVersion: 'optimizationPolicyVersion',
+  decisionTimestamp: 'decisionTimestamp',
+  marketDataTimestamp: 'marketDataTimestamp',
+  marketDataSource: 'marketDataSource',
+  entrySnapshotJson: 'entrySnapshotJson',
+  exitPrice: 'exitPrice',
+  exitTimestamp: 'exitTimestamp',
+  exitReason: 'exitReason',
+  realizedPnl: 'realizedPnl',
+  realizedReturnPct: 'realizedReturnPct',
+  realizedRMultiple: 'realizedRMultiple',
+  estimatedFees: 'estimatedFees',
+  estimatedSlippage: 'estimatedSlippage',
+  mfe: 'mfe',
+  mae: 'mae',
+  mfePct: 'mfePct',
+  maePct: 'maePct',
+  holdingDurationMs: 'holdingDurationMs',
+  outcome: 'outcome',
+  isAutonomous: 'isAutonomous',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt'
+} as const
+
+export type TradeIntelligenceRecordScalarFieldEnum = (typeof TradeIntelligenceRecordScalarFieldEnum)[keyof typeof TradeIntelligenceRecordScalarFieldEnum]
+
+
+export const AutonomousAccountConfigScalarFieldEnum = {
+  id: 'id',
+  startingCapital: 'startingCapital',
+  maxDailyLoss: 'maxDailyLoss',
+  maxCumulativeLoss: 'maxCumulativeLoss',
+  autonomousEnabled: 'autonomousEnabled',
+  mode: 'mode',
+  emergencyStop: 'emergencyStop',
+  requiresReArm: 'requiresReArm',
+  revision: 'revision',
+  riskLimitsJson: 'riskLimitsJson',
+  circuitBreakerJson: 'circuitBreakerJson',
+  lastReconciledAt: 'lastReconciledAt',
+  updatedAt: 'updatedAt'
+} as const
+
+export type AutonomousAccountConfigScalarFieldEnum = (typeof AutonomousAccountConfigScalarFieldEnum)[keyof typeof AutonomousAccountConfigScalarFieldEnum]
+
+
+export const StrategyProfileScalarFieldEnum = {
+  strategyId: 'strategyId',
+  strategyVersion: 'strategyVersion',
+  state: 'state',
+  score: 'score',
+  allocationMultiplier: 'allocationMultiplier',
+  sampleSize: 'sampleSize',
+  consecutiveStateCycles: 'consecutiveStateCycles',
+  pendingTargetState: 'pendingTargetState',
+  scoreBreakdownJson: 'scoreBreakdownJson',
+  metricsJson: 'metricsJson',
+  regimeScoresJson: 'regimeScoresJson',
+  recoveryStatsJson: 'recoveryStatsJson',
+  degradationReason: 'degradationReason',
+  suspendedAt: 'suspendedAt',
+  lastEvaluatedAt: 'lastEvaluatedAt',
+  updatedAt: 'updatedAt'
+} as const
+
+export type StrategyProfileScalarFieldEnum = (typeof StrategyProfileScalarFieldEnum)[keyof typeof StrategyProfileScalarFieldEnum]
+
+
+export const OptimizationActivityEventScalarFieldEnum = {
+  id: 'id',
+  eventType: 'eventType',
+  severity: 'severity',
+  symbol: 'symbol',
+  strategyId: 'strategyId',
+  title: 'title',
+  detail: 'detail',
+  metadataJson: 'metadataJson',
+  createdAt: 'createdAt'
+} as const
+
+export type OptimizationActivityEventScalarFieldEnum = (typeof OptimizationActivityEventScalarFieldEnum)[keyof typeof OptimizationActivityEventScalarFieldEnum]
+
+
+export const AutonomousDecisionAuditScalarFieldEnum = {
+  id: 'id',
+  requestId: 'requestId',
+  cycleId: 'cycleId',
+  tradeId: 'tradeId',
+  symbol: 'symbol',
+  assetClass: 'assetClass',
+  strategyId: 'strategyId',
+  strategyVersion: 'strategyVersion',
+  marketRegime: 'marketRegime',
+  dataFreshnessMs: 'dataFreshnessMs',
+  strategyScore: 'strategyScore',
+  gatekeeperResult: 'gatekeeperResult',
+  decisionOutcome: 'decisionOutcome',
+  explanation: 'explanation',
+  executionResult: 'executionResult',
+  failureReason: 'failureReason',
+  riskBudgetBeforeJson: 'riskBudgetBeforeJson',
+  riskBudgetAfterJson: 'riskBudgetAfterJson',
+  detailsJson: 'detailsJson',
+  createdAt: 'createdAt'
+} as const
+
+export type AutonomousDecisionAuditScalarFieldEnum = (typeof AutonomousDecisionAuditScalarFieldEnum)[keyof typeof AutonomousDecisionAuditScalarFieldEnum]
+
+
+export const PortfolioEquitySnapshotScalarFieldEnum = {
+  id: 'id',
+  timestamp: 'timestamp',
+  startingCapital: 'startingCapital',
+  equity: 'equity',
+  availableCapital: 'availableCapital',
+  reservedCapital: 'reservedCapital',
+  reservedRisk: 'reservedRisk',
+  realizedPnl: 'realizedPnl',
+  unrealizedPnl: 'unrealizedPnl',
+  drawdown: 'drawdown',
+  drawdownPct: 'drawdownPct',
+  openPositions: 'openPositions',
+  dailyLossUsed: 'dailyLossUsed',
+  cumulativeLossUsed: 'cumulativeLossUsed'
+} as const
+
+export type PortfolioEquitySnapshotScalarFieldEnum = (typeof PortfolioEquitySnapshotScalarFieldEnum)[keyof typeof PortfolioEquitySnapshotScalarFieldEnum]
+
+
+export const AiUsageLedgerScalarFieldEnum = {
+  dateKey: 'dateKey',
+  requestCount: 'requestCount',
+  successCount: 'successCount',
+  errorCount: 'errorCount',
+  fallbackCount: 'fallbackCount',
+  screenedCount: 'screenedCount',
+  acceptedCount: 'acceptedCount',
+  rejectedCount: 'rejectedCount',
+  lastSuccessAt: 'lastSuccessAt',
+  lastResearchCycleAt: 'lastResearchCycleAt',
+  lastErrorAt: 'lastErrorAt',
+  lastErrorMessage: 'lastErrorMessage',
+  providerErrorsJson: 'providerErrorsJson',
+  updatedAt: 'updatedAt'
+} as const
+
+export type AiUsageLedgerScalarFieldEnum = (typeof AiUsageLedgerScalarFieldEnum)[keyof typeof AiUsageLedgerScalarFieldEnum]
+
+
+export const ShadowTradeEvaluationScalarFieldEnum = {
+  id: 'id',
+  strategyId: 'strategyId',
+  strategyVersion: 'strategyVersion',
+  symbol: 'symbol',
+  assetClass: 'assetClass',
+  direction: 'direction',
+  marketRegime: 'marketRegime',
+  entryPrice: 'entryPrice',
+  stopLoss: 'stopLoss',
+  takeProfit: 'takeProfit',
+  currentPrice: 'currentPrice',
+  exitPrice: 'exitPrice',
+  status: 'status',
+  outcome: 'outcome',
+  realizedRMultiple: 'realizedRMultiple',
+  realizedPnlPct: 'realizedPnlPct',
+  openedAt: 'openedAt',
+  closedAt: 'closedAt',
+  metadataJson: 'metadataJson'
+} as const
+
+export type ShadowTradeEvaluationScalarFieldEnum = (typeof ShadowTradeEvaluationScalarFieldEnum)[keyof typeof ShadowTradeEvaluationScalarFieldEnum]
 
 
 export const SortOrder = {

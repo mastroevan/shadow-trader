@@ -35,6 +35,15 @@ export type SetupAnalysisInput = {
   timeframe?: unknown;
   provider?: string;
   model?: string;
+  preferredStrategy?: string;
+  marketRegime?: string;
+  strategyContext?: {
+    strategyId: string;
+    strategyName: string;
+    state: string;
+    score: number;
+    marketRegime: string;
+  };
 };
 
 export type ModelComparisonItem = {
@@ -190,6 +199,9 @@ export async function analyzeSetup(input: SetupAnalysisInput): Promise<SetupAnal
     technicals,
     news,
     news_context: newsSignals.join("\n"),
+    ...(input.preferredStrategy ? { preferredStrategy: input.preferredStrategy } : {}),
+    ...(input.marketRegime ? { marketRegime: input.marketRegime } : {}),
+    ...(input.strategyContext ? { strategyContext: input.strategyContext } : {}),
   };
 
   const { thesis: rawThesis, traceId, agentStatus, agentFailure } = await getAgentThesis({
@@ -656,6 +668,9 @@ export async function compareSetups(input: {
   assetClass?: unknown;
   exchange?: unknown;
   timeframe?: unknown;
+  preferredStrategy?: string;
+  marketRegime?: string;
+  strategyContext?: SetupAnalysisInput["strategyContext"];
 }): Promise<SetupComparisonResult> {
   const originalInput = input.symbol.trim();
   if (!originalInput) {
@@ -726,6 +741,9 @@ export async function compareSetups(input: {
     technicals,
     news,
     news_context: newsSignals.join("\n"),
+    ...(input.preferredStrategy ? { preferredStrategy: input.preferredStrategy } : {}),
+    ...(input.marketRegime ? { marketRegime: input.marketRegime } : {}),
+    ...(input.strategyContext ? { strategyContext: input.strategyContext } : {}),
   };
 
   const compareUrl = deriveAgentEndpointUrl("/analyze/compare") ?? "http://localhost:8000/analyze/compare";

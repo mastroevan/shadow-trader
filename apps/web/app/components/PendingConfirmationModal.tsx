@@ -22,7 +22,7 @@ export function PendingConfirmationModal({
   onSkip: () => void;
   onClose: () => void;
 }) {
-  if (!entry) return null;
+  if (!entry || entry.gateStatus !== 'APPROVED') return null;
   const isShort = isShortDirection(entry.direction);
 
   return (

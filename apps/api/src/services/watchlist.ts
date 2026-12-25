@@ -1,4 +1,24 @@
+import { getBudget, limitedQuantity, type Budget } from "./paperBudget";
 import { createHash, randomUUID } from "node:crypto";
+import {
+  inferOriginFromEntry,
+  recordTradeEntryIntelligence,
+  recordTradeExitIntelligence,
+  updateTradeExcursion,
+} from "./intelligence/tradeIntelligence";
+import {
+  evaluateAdaptivePositionSizing,
+  loadTamperProofPortfolioRisk,
+} from "./intelligence/portfolioRisk";
+import {
+  evaluateAndPersistAllStrategies,
+  loadPersistedAccountConfig,
+  recordDecisionAudit,
+  recordPortfolioEquitySnapshot,
+} from "./intelligence/persistenceRecovery";
+import type { MarketRegimeClassification } from "./intelligence/marketRegime";
+import { resolveStrategyId } from "./intelligence/strategyCatalog";
+import { FORWARD_TEST_ORIGINS } from "./intelligence/performanceEngine";
 import type {
   BrokerExitAttemptRecord,
   BrokerExitFillRecord,
@@ -7,6 +27,7 @@ import type {
   BrokerPostFinalizationEvent,
   BrokerType,
 } from "./brokers/types";
+import type { Prisma } from "../generated/prisma/client";
 import { getDb } from "./db";
 import {
   normalizeTimeHorizon,
@@ -23,7 +44,7 @@ import {
 import { parseFirstPriceLevel } from "../utils/priceLevels";
 import { calculateAuthoritativeRiskReward, type RiskRewardMetrics } from "../utils/riskReward";
 import { safeParseJsonPayload } from "../utils/safePayload";
-import { getCanonicalSymbolVariants } from "../utils/symbols";
+import { isCryptoInstrument, getCanonicalSymbolVariants } from "../utils/symbols";
 import { tradeRiskConfig } from "./tradeRiskConfig";
 
 export { parseFirstPriceLevel };
@@ -77,6 +98,23 @@ export type WatchlistEntry = {
   triggerReason?: string;
   triggerWarning?: string;
   triggerWarningAt?: string;
+  skippedTrigger?: boolean;
+  researchUntil?: number;
+  // Adaptive Strategy Optimization & Trade Intelligence metadata (optional for full backward compatibility)
+  strategyId?: string;
+  strategyVersion?: string;
+  marketRegime?: string;
+  optimizationScore?: number | null;
+  optimizationPolicyVersion?: string;
+  allocationMultiplier?: number | null;
+  aiProvider?: string;
+  aiModel?: string;
+  tradingStyle?: string;
+  thesisId?: string;
+  marketDataSource?: string;
+  marketDataTimestamp?: string;
+  regimeDetails?: Record<string, unknown>;
+  scoreBreakdown?: unknown;
   createdAt: string;
   updatedAt: string;
 };
@@ -259,7 +297,7 @@ export function watchlistRowEntry(row: { id: string; payloadJson: string; update
   return { ...normalizeStoredEntry(requirePayload<WatchlistEntry>(row, "WATCHLIST")), updatedAt: row.updatedAt.toISOString() };
 }
 
-export async function listTradeEntries(): Promise<TradeEntry[]> {
+export async function listTradeEntries(paperOnly = false): Promise<TradeEntry[]> {
   const db = await getDb();
   const rows = await db.tradeLifecycleEntry.findMany({
     where: {
@@ -274,7 +312,7 @@ export async function listTradeEntries(): Promise<TradeEntry[]> {
   const entries: TradeEntry[] = [];
   for (const row of rows) {
     const parsed = safeParseJsonPayload<TradeEntry>("TradeLifecycleEntry", row.id, row.payloadJson, "PAPER_TRADE");
-    if (!parsed) continue;
+    if (!parsed || (paperOnly && (hasBrokerMetadata(parsed) || parsed.proofKind || row.id.startsWith("proof-")))) continue;
     entries.push({
       ...normalizeTradeEntry(parsed),
       brokerClosing: row.status === "Closing",
@@ -307,7 +345,8 @@ export async function listLedgerEntries(): Promise<LedgerEntry[]> {
 
 export async function listRecentClosedTradesForSymbol(
   symbol: string,
-  now = new Date()
+  now = new Date(),
+  transaction?: Prisma.TransactionClient
 ): Promise<ClosedTradeForCooldown[]> {
   const cooldownMs = tradeRiskConfig.cooldownHoursAfterLoss * 60 * 60 * 1000;
   if (!Number.isFinite(cooldownMs) || cooldownMs <= 0) {
@@ -321,23 +360,59 @@ export async function listRecentClosedTradesForSymbol(
 
   // Add a small clock-skew buffer so boundary timestamps are evaluated in JS.
   const cutoff = new Date(now.getTime() - cooldownMs - 5 * 60_000);
-  const db = await getDb();
-  const rows = await db.tradeLifecycleEntry.findMany({
-    where: {
-      kind: KIND_LEDGER,
-      symbol: { in: variants, mode: "insensitive" },
-      updatedAt: { gte: cutoff },
-    },
-    orderBy: {
-      updatedAt: "desc",
-    },
-  });
+  const db = transaction ?? await getDb();
+  const [rows, durableIntelRows] = await Promise.all([
+    db.tradeLifecycleEntry.findMany({
+      where: {
+        kind: KIND_LEDGER,
+        symbol: { in: variants, mode: "insensitive" },
+        updatedAt: { gte: cutoff },
+      },
+      orderBy: {
+        updatedAt: "desc",
+      },
+    }),
+    db.tradeIntelligenceRecord
+      .findMany({
+        where: {
+          status: "CLOSED",
+          origin: { in: FORWARD_TEST_ORIGINS },
+          symbol: { in: variants, mode: "insensitive" },
+          OR: [{ exitTimestamp: { gte: cutoff } }, { updatedAt: { gte: cutoff } }],
+        },
+        orderBy: { exitTimestamp: "desc" },
+        select: {
+          tradeId: true,
+          symbol: true,
+          outcome: true,
+          exitTimestamp: true,
+          updatedAt: true,
+        },
+      })
+      .catch(() => []),
+  ]);
 
+  const seenTradeIds = new Set<string>();
   const entries: ClosedTradeForCooldown[] = [];
   for (const row of rows) {
     const parsed = safeParseJsonPayload<LedgerEntry>("TradeLifecycleEntry", row.id, row.payloadJson, "LEDGER");
     if (!parsed) continue;
+    seenTradeIds.add(row.id);
     entries.push(normalizeLedgerEntry(parsed));
+  }
+
+  // Tamper-proof cooldown: include durable TradeIntelligenceRecord closures even if the
+  // displayed Trust Ledger entry was deleted or cleared.
+  for (const rec of durableIntelRows) {
+    if (seenTradeIds.has(rec.tradeId)) continue;
+    if (rec.outcome !== "WIN" && rec.outcome !== "LOSS") continue;
+    seenTradeIds.add(rec.tradeId);
+    entries.push({
+      symbol: rec.symbol,
+      outcome: rec.outcome === "LOSS" ? "Loss" : "Win",
+      closedAt: (rec.exitTimestamp ?? rec.updatedAt).toISOString(),
+      updatedAt: rec.updatedAt.toISOString(),
+    });
   }
 
   return entries;
@@ -351,7 +426,7 @@ export function proofEntryId(token: string): string {
 
 // Inspect the raw stored keys before normalization. Even false (a real order
 // rather than a simulation) or zero filled units can be broker evidence.
-function hasBrokerMetadata(entry: WatchlistEntry): boolean {
+export function hasBrokerMetadata(entry: WatchlistEntry): boolean {
   return Object.keys(entry).some(key =>
     key.startsWith("broker") || key === "executionMode" || key === "pendingOrderParams"
   );
@@ -384,7 +459,8 @@ export async function deleteProofEntry(token: string) {
 
 export async function upsertWatchlistEntry(
   input: CreateWatchlistEntryInput,
-  proof?: { token: string; kind: "analysis" | "demo" }
+  proof?: { token: string; kind: "analysis" | "demo" },
+  research?: { active: () => boolean; expected?: string }
 ): Promise<{ entry: WatchlistEntry; created: boolean }> {
   const db = await getDb();
   const normalizedSymbol = input.symbol.toUpperCase();
@@ -419,6 +495,11 @@ export async function upsertWatchlistEntry(
     throw new WatchlistConflictError("Proof runs need a separate watchlist entry. Existing setup preserved.", "PROOF_SYMBOL_CONFLICT");
   }
 
+  if (research && (existing?.updatedAt.toISOString() !== research.expected ||
+      (existingEntry && (existingEntry.status !== "Watching" || existingEntry.skippedTrigger ||
+        hasBrokerMetadata(existingEntry) || (!existingEntry.researchUntil && existingEntry.gateStatus !== "REJECTED"))))) {
+    throw new WatchlistConflictError("Setup protected from research updates.");
+  }
   const parsedEntry = parseFirstPriceLevel(input.entryZone) ?? parseFirstPriceLevel(input.entryTrigger);
   const entryPrice = input.entryPrice ?? parsedEntry ?? input.startPrice ?? null;
   const entryPriceSource = input.entryPrice != null ? "explicit" : parsedEntry != null ? "text" : "fallback";
@@ -446,6 +527,7 @@ export async function upsertWatchlistEntry(
     closedTrades: ledgerEntries,
   });
 
+  if (research && (!research.active() || !gate.approved)) throw new WatchlistConflictError("Research gate rejected.");
   const nowDate = existing
     ? new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1))
     : new Date();
@@ -474,6 +556,8 @@ export async function upsertWatchlistEntry(
         triggerPrice: null,
         triggeredAt: undefined,
         triggerReason: undefined,
+        skippedTrigger: undefined,
+        researchUntil: input.researchUntil,
         triggerWarning: undefined,
         triggerWarningAt: undefined,
         status: "Watching",
@@ -527,9 +611,9 @@ export async function upsertWatchlistEntry(
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
       const conflict = await tx.tradeLifecycleEntry.findFirst({
         where: {
-          kind: proof ? { in: [KIND_WATCHLIST, KIND_PAPER_TRADE] } : KIND_WATCHLIST,
+          kind: proof || research ? { in: [KIND_WATCHLIST, KIND_PAPER_TRADE] } : KIND_WATCHLIST,
           symbol: { in: variants, mode: "insensitive" },
-          ...(!proof && { OR: [{ symbol: normalizedSymbol }, { id: { startsWith: "proof-" } }] }),
+          ...(!proof && !research && { OR: [{ symbol: normalizedSymbol }, { id: { startsWith: "proof-" } }] }),
         },
       });
       if (conflict) {
@@ -538,6 +622,7 @@ export async function upsertWatchlistEntry(
           proof ? "PROOF_SYMBOL_CONFLICT" : "WATCHLIST_EXECUTION_CONFLICT"
         );
       }
+      if (research && !research.active()) throw new WatchlistConflictError("Research stopped.");
       const data = lifecycleRowInput(KIND_WATCHLIST, savedEntry);
       if (proof) {
         // Different symbols take different locks. Let the primary key arbitrate
@@ -733,25 +818,213 @@ export async function deleteWatchlistEntry(id: string): Promise<boolean> {
 
 export async function deleteLedgerEntry(id: string): Promise<boolean> {
   const db = await getDb();
-  const result = await db.tradeLifecycleEntry.deleteMany({
-    where: {
-      id,
-      kind: KIND_LEDGER,
-    },
-  });
+  return db.$transaction(async (tx) => {
+    const existing = await tx.tradeLifecycleEntry.findFirst({
+      where: { id, kind: KIND_LEDGER },
+    });
+    if (!existing) return false;
 
-  return result.count > 0;
+    // Preserve historical closed trade losses & cooldown evidence in immutable TradeIntelligenceRecord
+    // BEFORE removing the displayed Trust Ledger row (covers legacy pre-Phase-2 rows too).
+    const parsed = safeParseJsonPayload<LedgerEntry>("TradeLifecycleEntry", existing.id, existing.payloadJson, "LEDGER");
+    if (
+      parsed &&
+      parsed.recordType === "Closed Trade" &&
+      !existing.id.startsWith("proof-") &&
+      !parsed.proofKind
+    ) {
+      await recordTradeExitIntelligence(normalizeLedgerEntry(parsed), undefined, tx);
+    }
+
+    const result = await tx.tradeLifecycleEntry.deleteMany({
+      where: {
+        id,
+        kind: KIND_LEDGER,
+      },
+    });
+    return result.count > 0;
+  });
 }
 
 export async function clearLedgerEntries(): Promise<number> {
   const db = await getDb();
-  const result = await db.tradeLifecycleEntry.deleteMany({
-    where: {
-      kind: KIND_LEDGER,
-    },
+  return db.$transaction(async (tx) => {
+    const rows = await tx.tradeLifecycleEntry.findMany({
+      where: { kind: KIND_LEDGER },
+    });
+    for (const row of rows) {
+      const parsed = safeParseJsonPayload<LedgerEntry>("TradeLifecycleEntry", row.id, row.payloadJson, "LEDGER");
+      if (
+        parsed &&
+        parsed.recordType === "Closed Trade" &&
+        !row.id.startsWith("proof-") &&
+        !parsed.proofKind
+      ) {
+        await recordTradeExitIntelligence(normalizeLedgerEntry(parsed), undefined, tx);
+      }
+    }
+    const result = await tx.tradeLifecycleEntry.deleteMany({
+      where: {
+        kind: KIND_LEDGER,
+      },
+    });
+    return result.count;
   });
+}
 
-  return result.count;
+// Never create a pending-review record between approval and a simulated fill.
+// The symbol lock serializes competing setups, including BTC and BTC/USD.
+export async function openAutonomousPaperTrade(
+  snapshot: WatchlistEntry, price: number, reason: string, canCommit: () => boolean, budget?: Budget
+): Promise<TradeEntry | GateRejection | null> {
+  const db = await getDb();
+  const variants = getCanonicalSymbolVariants(snapshot.symbol).sort();
+  const lockKey = "shadow-trader:watchlist:" + variants[0];
+  return db.$transaction(async (tx) => {
+    if (budget) await tx.$executeRaw`SELECT pg_advisory_xact_lock(7320326)`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+    const row = await tx.tradeLifecycleEntry.findUnique({ where: { id: snapshot.id } });
+    if (!row || row.kind !== KIND_WATCHLIST || row.status !== "Watching" ||
+        row.updatedAt.toISOString() !== snapshot.updatedAt || row.symbol !== snapshot.symbol ||
+        row.id.startsWith("proof-") || !canCommit()) return null;
+    const stored = requirePayload<WatchlistEntry>(row, "WATCHLIST");
+    if (stored.skippedTrigger || stored.proofKind || hasBrokerMetadata(stored) || stored.gateStatus !== "APPROVED" ||
+        stored.symbol !== row.symbol || stored.suggestedAction === "AVOID" ||
+        stored.triggerType === "NO_TRADE") return null;
+    const duplicate = await tx.tradeLifecycleEntry.findFirst({
+      where: { symbol: { in: variants, mode: "insensitive" },
+        OR: [{ kind: KIND_PAPER_TRADE }, { kind: KIND_WATCHLIST, status: "Executing" }] },
+      select: { id: true },
+    });
+    if (duplicate) return null;
+    const history = await listRecentClosedTradesForSymbol(row.symbol, new Date(), tx);
+    const checked = validatePaperTradeTransition(stored, { entryPrice: price }, history);
+    if ("rejected" in checked) return checked;
+    if (stored.researchUntil && (!budget || stored.researchUntil <= Date.now())) return null;
+
+    // Live StrategyProfile check inside the transaction: a SUSPENDED strategy MUST NEVER open
+    // a new account-level paper trade, even from a previously saved watchlist setup.
+    const resolvedStrategy = resolveStrategyId({
+      strategyId: stored.strategyId,
+      setupType: stored.triggerType,
+      triggerType: stored.triggerType,
+      entryTrigger: stored.entryTrigger,
+    });
+    const liveProfile =
+      resolvedStrategy.strategyId !== "UNKNOWN"
+        ? await tx.strategyProfile
+            .findUnique({ where: { strategyId: resolvedStrategy.strategyId } })
+            .catch(() => null)
+        : null;
+    if (liveProfile && (liveProfile.state === "SUSPENDED" || liveProfile.allocationMultiplier <= 0)) {
+      const reasonMsg = `Strategy ${resolvedStrategy.strategyId} is currently SUSPENDED and cannot open new positions.`;
+      void recordDecisionAudit({
+        tradeId: row.id,
+        symbol: row.symbol,
+        strategyId: resolvedStrategy.strategyId,
+        strategyVersion: liveProfile.strategyVersion,
+        marketRegime: stored.marketRegime ?? null,
+        strategyScore: liveProfile.score,
+        gatekeeperResult: "APPROVED",
+        decisionOutcome: "RISK_BLOCKED",
+        explanation: reasonMsg,
+        failureReason: "STRATEGY_SUSPENDED",
+      });
+      return { rejected: true as const, reasons: [reasonMsg] };
+    }
+
+    let quantity = checked.evaluation.calculated.positionSize;
+    let appliedAllocationMultiplier = 1;
+    let portfolioBefore: Record<string, unknown> | null = null;
+    if (budget) {
+      const storedMultiplier =
+        typeof stored.allocationMultiplier === "number" && Number.isFinite(stored.allocationMultiplier)
+          ? Math.max(0, Math.min(1, stored.allocationMultiplier))
+          : 1;
+      const liveMultiplier =
+        liveProfile && Number.isFinite(liveProfile.allocationMultiplier)
+          ? Math.max(0, Math.min(1, liveProfile.allocationMultiplier))
+          : 1;
+      const allocationMultiplier = Math.min(storedMultiplier, liveMultiplier);
+      appliedAllocationMultiplier = allocationMultiplier;
+      const persistedConfig = await loadPersistedAccountConfig().catch(() => null);
+      const portfolioRisk = await loadTamperProofPortfolioRisk(tx, budget, persistedConfig?.riskLimits);
+      portfolioBefore = {
+        availableCapital: portfolioRisk.availableCapital,
+        dailyLossRemaining: portfolioRisk.dailyLossRemaining,
+        cumulativeLossRemaining: portfolioRisk.cumulativeLossRemaining,
+        openPositionCount: portfolioRisk.openPositionCount,
+        totalExposurePct: portfolioRisk.totalExposurePct,
+      };
+      const adaptiveSizing = evaluateAdaptivePositionSizing({
+        symbol: row.symbol,
+        entryPrice: price,
+        stopLoss: stored.stopLoss ?? NaN,
+        baseGateQuantity: quantity,
+        allocationMultiplier,
+        budget,
+        portfolio: portfolioRisk,
+        limits: persistedConfig?.riskLimits,
+      });
+      if (!adaptiveSizing.approved) {
+        return { rejected: true as const, reasons: adaptiveSizing.reasons };
+      }
+      // Also verify legacy remainingBudget invariant so tighter bound always wins
+      const legacyQty = limitedQuantity(budget, await getBudget(tx, budget), price,
+        stored.stopLoss ?? NaN, quantity, isCryptoInstrument(row.symbol));
+      quantity = Math.min(adaptiveSizing.quantity, legacyQty);
+      if (!(quantity > 0)) return { rejected: true as const, reasons: ["Paper account risk or capital limit reached."] };
+    }
+    if (!Number.isFinite(quantity) || quantity <= 0 || !canCommit()) return null;
+    const trade = buildTradeEntry({
+      ...checked.entry,
+      ...(budget && { maxDollarRisk: Number((quantity * Math.abs(price - stored.stopLoss!)).toFixed(2)) }),
+      triggeredAt: new Date().toISOString(), triggerPrice: price, triggerReason: reason,
+    }, { entryPrice: price, quantity, notes: "Automatic paper entry" });
+    const changed = await tx.tradeLifecycleEntry.updateMany({
+      where: { id: row.id, kind: KIND_WATCHLIST, status: "Watching", updatedAt: row.updatedAt },
+      data: lifecycleRowUpdate(KIND_PAPER_TRADE, trade),
+    });
+    if (!canCommit()) throw new WatchlistConflictError("Paper scan canceled before commit.");
+    if (changed.count === 1) {
+      await recordTradeEntryIntelligence({
+        trade,
+        origin: "AUTONOMOUS_PAPER",
+        isAutonomous: true,
+        thesisId: stored.thesisId ?? null,
+        strategyId: stored.strategyId ?? null,
+        strategyVersion: stored.strategyVersion ?? null,
+        tradingStyle: stored.tradingStyle ?? null,
+        timeframe: stored.timeHorizon ?? null,
+        aiProvider: stored.aiProvider ?? null,
+        aiModel: stored.aiModel ?? null,
+        simulatedCapitalAtEntry: budget?.capital ?? null,
+        optimizationScore: stored.optimizationScore ?? null,
+        optimizationPolicyVersion: stored.optimizationPolicyVersion ?? null,
+        optimizationScoreBreakdown: stored.scoreBreakdown ?? null,
+        marketRegime: (stored.regimeDetails as MarketRegimeClassification | undefined) ?? null,
+        marketDataSource: stored.marketDataSource ?? null,
+        marketDataTimestamp: stored.marketDataTimestamp ?? null,
+      }, tx);
+      void recordDecisionAudit({
+        tradeId: trade.id,
+        symbol: trade.symbol,
+        strategyId: stored.strategyId ?? null,
+        strategyVersion: stored.strategyVersion ?? null,
+        marketRegime: stored.marketRegime ?? null,
+        strategyScore: stored.optimizationScore ?? null,
+        gatekeeperResult: "APPROVED",
+        decisionOutcome: appliedAllocationMultiplier < 1 ? "SIZE_REDUCED" : "TRADE_OPENED",
+        explanation:
+          `Opened autonomous paper trade for ${trade.symbol} at $${price.toFixed(2)} (qty=${quantity}, ` +
+          `multiplier=${Math.round(appliedAllocationMultiplier * 100)}%). Trigger: ${reason}.`,
+        executionResult: "OPENED_PAPER_TRADE",
+        riskBudgetBefore: portfolioBefore,
+      });
+      return trade;
+    }
+    return null;
+  });
 }
 
 export async function openPaperTradeEntry(
@@ -795,6 +1068,26 @@ export async function openPaperTradeEntry(
       );
     }
     await tx.tradeLifecycleEntry.create({ data: lifecycleRowInput(KIND_PAPER_TRADE, trade) });
+    await recordTradeEntryIntelligence({
+      trade,
+      origin: inferOriginFromEntry(trade, false),
+      isAutonomous: false,
+      thesisId: previousEntry.thesisId ?? null,
+      strategyId: previousEntry.strategyId ?? null,
+      strategyVersion: previousEntry.strategyVersion ?? null,
+      tradingStyle: previousEntry.tradingStyle ?? null,
+      timeframe: previousEntry.timeHorizon ?? null,
+      aiProvider: previousEntry.aiProvider ?? null,
+      aiModel: previousEntry.aiModel ?? null,
+      optimizationScore: previousEntry.optimizationScore ?? null,
+      optimizationPolicyVersion: previousEntry.optimizationPolicyVersion ?? null,
+      optimizationScoreBreakdown: previousEntry.scoreBreakdown ?? null,
+      marketRegime: (previousEntry.regimeDetails as MarketRegimeClassification | undefined) ?? null,
+      marketDataSource: previousEntry.marketDataSource ?? null,
+      marketDataTimestamp: previousEntry.marketDataTimestamp ?? null,
+      estimatedFees: trade.fees,
+      estimatedSlippage: trade.slippage,
+    }, tx);
   });
 
   return { entry: trade, previousEntry };
@@ -806,6 +1099,8 @@ export async function markWatchlistEntryPendingConfirmation(
     triggerPrice: number;
     triggerReason: string;
     expectedUpdatedAt?: string;
+    approvedOnly?: boolean;
+    canCommit?: () => boolean;
   }
 ): Promise<WatchlistEntry | null> {
   const db = await getDb();
@@ -839,6 +1134,8 @@ export async function markWatchlistEntryPendingConfirmation(
     trendStrength: current.trendStrength,
     closedTrades: ledgerEntries,
   });
+  if (input.approvedOnly && !gate.approved) return null;
+  if (input.canCommit && !input.canCommit()) return null;
   const now = new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1)).toISOString();
   const nextEntry: WatchlistEntry = {
     ...current,
@@ -977,6 +1274,7 @@ export async function skipPendingWatchlistConfirmation(id: string): Promise<Watc
   const nextEntry: WatchlistEntry = {
     ...current,
     status: "Watching",
+    skippedTrigger: true,
     entryPrice: restoredEntryPrice,
     currentPrice: null,
     riskRewardRatio: restoredMetrics.status === "VALID" ? restoredMetrics.ratio : null,
@@ -1011,6 +1309,13 @@ export async function skipPendingWatchlistConfirmation(id: string): Promise<Watc
   return nextEntry;
 }
 
+type PaperScanGuard = { version: string; active: () => boolean };
+
+function canApplyPaperScan(guard: PaperScanGuard, entry: TradeEntry, updatedAt: Date) {
+  return guard.active() && guard.version === updatedAt.toISOString() &&
+    !hasBrokerMetadata(entry) && !entry.proofKind && !entry.id.startsWith("proof-");
+}
+
 export async function updatePaperTradeEntry(
   id: string,
   input: {
@@ -1018,7 +1323,8 @@ export async function updatePaperTradeEntry(
     notes?: string;
     stopLoss?: number | null;
     takeProfit?: number | null;
-  }
+  },
+  guard?: PaperScanGuard
 ): Promise<TradeEntry | null> {
   const db = await getDb();
   const row = await db.tradeLifecycleEntry.findUnique({
@@ -1027,7 +1333,9 @@ export async function updatePaperTradeEntry(
 
   if (!row || row.kind !== KIND_PAPER_TRADE || row.status === "Closing") return null;
 
-  const current = normalizeTradeEntry(requirePayload<TradeEntry>(row, "PAPER_TRADE"));
+  const stored = requirePayload<TradeEntry>(row, "PAPER_TRADE");
+  if (guard && !canApplyPaperScan(guard, stored, row.updatedAt)) return null;
+  const current = normalizeTradeEntry(stored);
   const nextPrice = input.currentPrice ?? current.currentPrice ?? current.entryPrice;
   const nextStopLoss = input.stopLoss !== undefined ? input.stopLoss : current.stopLoss;
   const nextTakeProfit = input.takeProfit !== undefined ? input.takeProfit : current.takeProfit;
@@ -1063,13 +1371,18 @@ export async function updatePaperTradeEntry(
   });
   if (changed.count !== 1) return null;
 
+  if (typeof nextPrice === "number" && Number.isFinite(nextPrice) && nextPrice > 0) {
+    await updateTradeExcursion(id, nextPrice).catch(() => undefined);
+  }
+
   return nextTrade;
 }
 
 export async function closeTradeEntry(
   id: string,
   outcome: "Win" | "Loss",
-  input: { exitPrice?: number | null; notes?: string; stopLossHit?: boolean }
+  input: { exitPrice?: number | null; notes?: string; stopLossHit?: boolean },
+  guard?: PaperScanGuard
 ): Promise<LedgerEntry | null> {
   const db = await getDb();
   const row = await db.tradeLifecycleEntry.findUnique({
@@ -1078,7 +1391,9 @@ export async function closeTradeEntry(
 
   if (!row || row.kind !== KIND_PAPER_TRADE) return null;
 
-  const trade = normalizeTradeEntry(requirePayload<TradeEntry>(row, "PAPER_TRADE"));
+  const stored = requirePayload<TradeEntry>(row, "PAPER_TRADE");
+  if (guard && (row.status !== "Triggered" || !canApplyPaperScan(guard, stored, row.updatedAt))) return null;
+  const trade = normalizeTradeEntry(stored);
   const isBrokerBacked = Boolean(trade.brokerOrderId || trade.brokerProvider);
   if (isBrokerBacked) {
     if (trade.brokerReconciliationRequired) {
@@ -1186,12 +1501,34 @@ export async function closeTradeEntry(
   };
 
   await db.$transaction(async (tx) => {
+    if (guard && !guard.active()) throw new WatchlistConflictError("Paper scan canceled before exit.");
     const removed = await tx.tradeLifecycleEntry.deleteMany({
       where: { id, kind: KIND_PAPER_TRADE, updatedAt: row.updatedAt },
     });
     if (removed.count !== 1) throw new Error("Trade changed during ledger transition.");
     await tx.tradeLifecycleEntry.create({ data: lifecycleRowInput(KIND_LEDGER, ledgerEntry) });
+    await recordTradeExitIntelligence(ledgerEntry, undefined, tx);
   });
+
+  // Update adaptive strategy performance & equity snapshot after close (non-proof forward trades only)
+  if (!ledgerEntry.proofKind && !ledgerEntry.id.startsWith("proof-")) {
+    void (async () => {
+      try {
+        const cfg = await loadPersistedAccountConfig();
+        await evaluateAndPersistAllStrategies({ startingCapital: cfg?.startingCapital ?? tradeRiskConfig.accountBalance });
+        if (cfg) {
+          const snap = await loadTamperProofPortfolioRisk(
+            await getDb(),
+            { capital: cfg.startingCapital, dailyLoss: cfg.maxDailyLoss, totalLoss: cfg.maxCumulativeLoss },
+            cfg.riskLimits
+          );
+          await recordPortfolioEquitySnapshot(snap);
+        }
+      } catch {
+        // Non-fatal background update
+      }
+    })();
+  }
 
   return ledgerEntry;
 }

@@ -39,3 +39,205 @@ model ThesisRecord {
   @@index([symbol, generatedAt])
   @@index([status, generatedAt])
 }
+
+model TradeIntelligenceRecord {
+  id                        String    @id
+  tradeId                   String    @unique
+  thesisId                  String?
+  traceId                   String?
+  symbol                    String
+  assetClass                String
+  origin                    String
+  status                    String
+  strategyId                String
+  strategyVersion           String
+  setupType                 String?
+  direction                 String
+  tradingStyle              String?
+  timeframe                 String?
+  marketRegime              String
+  aiProvider                String?
+  aiModel                   String?
+  aiConfidence              Float?
+  entryPrice                Float?
+  stopLoss                  Float?
+  takeProfit                Float?
+  calculatedRiskReward      Float?
+  positionSize              Float?
+  simulatedCapitalAtEntry   Float?
+  plannedDollarRisk         Float?
+  optimizationScore         Float?
+  optimizationPolicyVersion String?
+  decisionTimestamp         DateTime
+  marketDataTimestamp       DateTime?
+  marketDataSource          String?
+  entrySnapshotJson         String
+  exitPrice                 Float?
+  exitTimestamp             DateTime?
+  exitReason                String?
+  realizedPnl               Float?
+  realizedReturnPct         Float?
+  realizedRMultiple         Float?
+  estimatedFees             Float?
+  estimatedSlippage         Float?
+  mfe                       Float?
+  mae                       Float?
+  mfePct                    Float?
+  maePct                    Float?
+  holdingDurationMs         Float?
+  outcome                   String?
+  isAutonomous              Boolean   @default(false)
+  createdAt                 DateTime
+  updatedAt                 DateTime
+
+  @@index([origin, status])
+  @@index([strategyId, origin, status])
+  @@index([symbol, decisionTimestamp])
+  @@index([marketRegime, strategyId])
+  @@index([exitTimestamp])
+  @@index([decisionTimestamp])
+}
+
+model AutonomousAccountConfig {
+  id                 String    @id
+  startingCapital    Float
+  maxDailyLoss       Float
+  maxCumulativeLoss  Float
+  autonomousEnabled  Boolean   @default(false)
+  mode               String
+  emergencyStop      Boolean   @default(false)
+  requiresReArm      Boolean   @default(false)
+  revision           String
+  riskLimitsJson     String
+  circuitBreakerJson String
+  lastReconciledAt   DateTime?
+  updatedAt          DateTime
+}
+
+model StrategyProfile {
+  strategyId             String    @id
+  strategyVersion        String
+  state                  String
+  score                  Float
+  allocationMultiplier   Float
+  sampleSize             Int
+  consecutiveStateCycles Int       @default(0)
+  pendingTargetState     String?
+  scoreBreakdownJson     String
+  metricsJson            String
+  regimeScoresJson       String
+  recoveryStatsJson      String
+  degradationReason      String?
+  suspendedAt            DateTime?
+  lastEvaluatedAt        DateTime
+  updatedAt              DateTime
+
+  @@index([state])
+  @@index([score])
+}
+
+model OptimizationActivityEvent {
+  id           String   @id
+  eventType    String
+  severity     String
+  symbol       String?
+  strategyId   String?
+  title        String
+  detail       String
+  metadataJson String
+  createdAt    DateTime
+
+  @@index([createdAt])
+  @@index([eventType, createdAt])
+  @@index([strategyId, createdAt])
+}
+
+model AutonomousDecisionAudit {
+  id                   String   @id
+  requestId            String?
+  cycleId              String?
+  tradeId              String?
+  symbol               String
+  assetClass           String?
+  strategyId           String?
+  strategyVersion      String?
+  marketRegime         String?
+  dataFreshnessMs      Float?
+  strategyScore        Float?
+  gatekeeperResult     String?
+  decisionOutcome      String
+  explanation          String
+  executionResult      String?
+  failureReason        String?
+  riskBudgetBeforeJson String?
+  riskBudgetAfterJson  String?
+  detailsJson          String
+  createdAt            DateTime
+
+  @@index([createdAt])
+  @@index([symbol, createdAt])
+  @@index([cycleId])
+  @@index([tradeId])
+  @@index([decisionOutcome, createdAt])
+}
+
+model PortfolioEquitySnapshot {
+  id                 String   @id
+  timestamp          DateTime
+  startingCapital    Float
+  equity             Float
+  availableCapital   Float
+  reservedCapital    Float
+  reservedRisk       Float
+  realizedPnl        Float
+  unrealizedPnl      Float
+  drawdown           Float
+  drawdownPct        Float
+  openPositions      Int
+  dailyLossUsed      Float
+  cumulativeLossUsed Float
+
+  @@index([timestamp])
+}
+
+model AiUsageLedger {
+  dateKey             String    @id
+  requestCount        Int       @default(0)
+  successCount        Int       @default(0)
+  errorCount          Int       @default(0)
+  fallbackCount       Int       @default(0)
+  screenedCount       Int       @default(0)
+  acceptedCount       Int       @default(0)
+  rejectedCount       Int       @default(0)
+  lastSuccessAt       DateTime?
+  lastResearchCycleAt DateTime?
+  lastErrorAt         DateTime?
+  lastErrorMessage    String?
+  providerErrorsJson  String    @default("{}")
+  updatedAt           DateTime
+}
+
+model ShadowTradeEvaluation {
+  id                String    @id
+  strategyId        String
+  strategyVersion   String
+  symbol            String
+  assetClass        String
+  direction         String
+  marketRegime      String
+  entryPrice        Float
+  stopLoss          Float
+  takeProfit        Float
+  currentPrice      Float?
+  exitPrice         Float?
+  status            String
+  outcome           String?
+  realizedRMultiple Float?
+  realizedPnlPct    Float?
+  openedAt          DateTime
+  closedAt          DateTime?
+  metadataJson      String
+
+  @@index([strategyId, status])
+  @@index([status, openedAt])
+}

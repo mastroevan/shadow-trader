@@ -61,6 +61,9 @@ class AnalyzeRequest(BaseModel):
     signalDetails: list[dict[str, Any]] = Field(default_factory=list)
     news: list[dict[str, Any]] = Field(default_factory=list)
     news_context: str = ""
+    preferredStrategy: Optional[str] = None
+    marketRegime: Optional[str] = None
+    strategyContext: Optional[dict[str, Any]] = None
 
 
 class ChatAnalyzeResponse(BaseModel):
@@ -461,11 +464,28 @@ def build_structured_prompt(request: AnalyzeRequest) -> str:
         2000,
     )
 
+    strategy_guidance_block = ""
+    if request.preferredStrategy or request.marketRegime or request.strategyContext:
+        ctx = request.strategyContext or {}
+        pref_strategy = compact_text(request.preferredStrategy or ctx.get("strategyId") or "", 64)
+        pref_name = compact_text(ctx.get("strategyName") or pref_strategy, 80)
+        regime = compact_text(request.marketRegime or ctx.get("marketRegime") or "", 64)
+        state = compact_text(ctx.get("state") or "", 32)
+        score = ctx.get("score")
+        strategy_guidance_block = (
+            "\nADAPTIVE STRATEGY CONTEXT (Advisory — deterministic backend retains final risk authority):\n"
+            f"- Preferred strategy: {pref_name or 'None specified'} ({pref_strategy or 'N/A'})\n"
+            f"- Classified market regime: {regime or 'UNCERTAIN_INSUFFICIENT_DATA'}\n"
+            f"- Strategy state / optimization score: {state or 'N/A'} / {score if score is not None else 'N/A'}\n"
+            "- Evaluate whether the evidence genuinely supports this preferred strategy; if not, return NO_TRADE or AVOID.\n"
+        )
+
     return f"""
 Analyze the following market data for {symbol} and return a complete Shadow Trader thesis.
 
 === TRUSTED MARKET & TECHNICAL EVIDENCE ===
 SYMBOL: {symbol}
+{strategy_guidance_block}
 
 INSTRUMENT:
 - Asset class: {instrument.get("assetClass")}

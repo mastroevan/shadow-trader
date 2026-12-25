@@ -6,6 +6,7 @@ import thesesRouter from "./routes/theses";
 import observabilityRouter from "./routes/observability";
 import automationRouter from "./routes/automation";
 import brokersRouter from "./routes/brokers";
+import intelligenceRouter from "./routes/intelligence";
 import { isDevResetAllowed, requireApiKey } from "./middleware/apiKeyAuth";
 import { asyncHandler } from "./middleware/asyncHandler";
 import { errorHandler } from "./middleware/errorHandler";
@@ -89,6 +90,8 @@ export function createApp() {
   app.post("/api/setups/analyze", limiters.expensive);
   app.post("/api/setups/compare", limiters.expensive);
   app.post("/api/backtest/run", limiters.expensive);
+  app.post("/api/backtest/walk-forward", limiters.expensive);
+  app.post("/api/intelligence/evaluate", limiters.expensive);
   app.post("/api/automation/run", limiters.expensive);
   app.post("/api/proofs/trigger", limiters.expensive);
   app.post("/api/watchlist/:id/broker-execute", limiters.execution);
@@ -101,6 +104,7 @@ export function createApp() {
   app.use("/api", observabilityRouter);
   app.use("/api", automationRouter);
   app.use("/api", brokersRouter);
+  app.use("/api", intelligenceRouter);
   app.use(errorHandler);
 
   return app;

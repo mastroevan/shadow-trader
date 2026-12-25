@@ -2,6 +2,9 @@ import { fetchStatusWithTimeout, RequestTimeoutError } from "../utils/fetchWithT
 import { getFinnhubQuote } from "./finnhub";
 import {
   calculatePaperTradeProfit,
+  closeTradeEntry,
+  hasBrokerMetadata,
+  openAutonomousPaperTrade,
   getWatchlistEntry,
   listTradeEntries,
   listWatchlistEntries,
@@ -15,12 +18,16 @@ import { closeBrokerTrade, syncBrokerTrade } from "./brokers/brokerManager";
 import { getCryptoQuote } from "./marketSnapshot/crypto";
 import { resolveInstrument } from "../utils/symbols";
 import { parsePriceLevels } from "../utils/priceLevels";
+import {
+  evaluateAndPersistAllStrategies,
+  updateShadowTradesForSymbol,
+} from "./intelligence/persistenceRecovery";
 
 export { parsePriceLevels };
 
 export type AutomationAction =
   | {
-      type: "ENTRY_TRIGGERED";
+      type: "ENTRY_TRIGGERED" | "PAPER_OPENED";
       symbol: string;
       entryId: string;
       price: number;
@@ -79,12 +86,18 @@ export async function waitForActiveAutomation(): Promise<void> {
   if (activeAutomationRun) await Promise.allSettled([activeAutomationRun]);
 }
 
-export function runTriggerAutomation(): Promise<AutomationRunResult> {
+export type PaperScan = {
+  budget?: import("./paperBudget").Budget;
+  automatic: boolean;
+  active: () => boolean;
+};
+
+export function runTriggerAutomation(scan?: PaperScan): Promise<AutomationRunResult> {
   if (activeAutomationRun) {
     return activeAutomationRun;
   }
 
-  const runPromise = executeTriggerAutomation().finally(() => {
+  const runPromise = executeTriggerAutomation(scan).finally(() => {
     if (activeAutomationRun === runPromise) {
       activeAutomationRun = null;
     }
@@ -100,7 +113,7 @@ export async function triggerDemoEntry(id: string): Promise<WatchlistEntry> {
   if (entry?.proofKind !== "demo" || entry.status !== "Watching") {
     throw new WatchlistConflictError("No matching demo setup is waiting for a trigger.");
   }
-  const price = await getLatestPrice(entry.symbol);
+  const price = (await getLatestQuote(entry.symbol)).price;
   const trigger = evaluateEntryTrigger(entry, price);
   if (!trigger.triggered) throw new WatchlistConflictError("Demo price has not crossed the entry level.");
   const pending = await markWatchlistEntryPendingConfirmation(entry.id, {
@@ -112,11 +125,11 @@ export async function triggerDemoEntry(id: string): Promise<WatchlistEntry> {
   return pending;
 }
 
-async function executeTriggerAutomation(): Promise<AutomationRunResult> {
+async function executeTriggerAutomation(scan?: PaperScan): Promise<AutomationRunResult> {
   const ranAt = new Date().toISOString();
   const [watchlistEntries, tradeEntries] = await Promise.all([
     listWatchlistEntries(),
-    listTradeEntries(),
+    listTradeEntries(Boolean(scan)),
   ]);
   const result: AutomationRunResult = {
     ranAt,
@@ -128,18 +141,43 @@ async function executeTriggerAutomation(): Promise<AutomationRunResult> {
     errors: [],
   };
 
+  let shadowTradesClosed = 0;
+
   for (const entry of watchlistEntries) {
     try {
-      if (entry.proofKind || entry.status !== "Watching") continue;
-
-      const price = await getLatestPrice(entry.symbol);
+      if (scan && !scan.active()) break;
+      if (entry.researchUntil && (!scan?.budget || entry.researchUntil <= Date.now())) continue;
+      if (entry.skippedTrigger || entry.proofKind || entry.id.startsWith("proof-") || entry.status !== "Watching" ||
+          entry.gateStatus === "REJECTED" || hasBrokerMetadata(entry) ||
+          entry.suggestedAction === "AVOID" || entry.triggerType === "NO_TRADE") continue;
+      const quote = await getLatestQuote(entry.symbol);
+      const price = quote.price;
+      if (isFreshQuote(quote.timestamp)) {
+        shadowTradesClosed += await updateShadowTradesForSymbol(entry.symbol, price).catch(() => 0);
+      }
+      const canCommit = () => !scan || (scan.active() && isFreshQuote(quote.timestamp));
+      if (scan && !scan.active()) break;
+      if (!canCommit()) throw new Error("Stale or missing quote timestamp.");
       const trigger = evaluateEntryTrigger(entry, price);
 
       if (!trigger.triggered) continue;
 
+      if (scan?.automatic) {
+        const opened = await openAutonomousPaperTrade(entry, price, trigger.reason, canCommit, scan.budget);
+        if (opened && "rejected" in opened) {
+          result.actions.push({ type: "ENTRY_TRIGGER_INVALID", symbol: entry.symbol,
+            entryId: entry.id, price, reason: opened.reasons.join(" ") });
+        } else if (opened) {
+          result.actions.push({ type: "PAPER_OPENED", symbol: entry.symbol,
+            entryId: entry.id, price, reason: trigger.reason });
+        }
+        continue;
+      }
       const levels = getTradeLevels(entry, price);
       const pending = await markWatchlistEntryPendingConfirmation(entry.id, {
         expectedUpdatedAt: entry.updatedAt,
+        approvedOnly: true,
+        canCommit,
         triggerPrice: price,
         triggerReason: trigger.reason,
       });
@@ -160,11 +198,12 @@ async function executeTriggerAutomation(): Promise<AutomationRunResult> {
   }
 
   for (const listedTrade of tradeEntries) {
+    if (scan && !scan.active()) break;
     if (listedTrade.proofKind === "analysis") continue;
     let trade = listedTrade;
     try {
       if (
-        trade.brokerOrderId &&
+        !scan && trade.brokerOrderId &&
         (trade.brokerStatus !== "FILLED" ||
           trade.brokerExitOrderId ||
           trade.brokerClosing ||
@@ -185,14 +224,25 @@ async function executeTriggerAutomation(): Promise<AutomationRunResult> {
       ) {
         continue;
       }
-      const price = await getLatestPrice(trade.symbol);
-      const marked = await updatePaperTradeEntry(trade.id, {
-        currentPrice: price,
-      });
+      const quote = await getLatestQuote(trade.symbol);
+      if (scan && !scan.active()) break;
+      if (scan && !isFreshQuote(quote.timestamp)) throw new Error("Stale or missing quote timestamp.");
+      const price = quote.price;
+      if (isFreshQuote(quote.timestamp)) {
+        shadowTradesClosed += await updateShadowTradesForSymbol(trade.symbol, price).catch(() => 0);
+      }
+      const active = () => Boolean(scan?.active()) && isFreshQuote(quote.timestamp);
+      const marked = await updatePaperTradeEntry(trade.id, { currentPrice: price },
+        scan ? { version: trade.updatedAt, active } : undefined);
       if (!marked) {
         // Trade was concurrently modified, closed, or transitioned to Closing.
         continue;
       }
+      if (scan && !scan.active()) break;
+      const close = scan
+        ? (id: string, outcome: "Win" | "Loss", input: Parameters<typeof closeTradeEntry>[2]) =>
+            closeTradeEntry(id, outcome, input, { version: marked.updatedAt, active })
+        : closeBrokerTrade;
       const currentTrade = marked;
       const exit = evaluateExitTrigger(currentTrade, price);
 
@@ -201,7 +251,7 @@ async function executeTriggerAutomation(): Promise<AutomationRunResult> {
           exit.reason ||
           `price ${formatPrice(price)} reached stop ${formatPrice(currentTrade.stopLoss)}`;
         const stopOutcome = deriveStopOutcome(currentTrade, price);
-        const closed = await closeBrokerTrade(trade.id, stopOutcome, {
+        const closed = await close(trade.id, stopOutcome, {
           exitPrice: price,
           notes: `Automation closed this paper trade at stop loss: ${stopReason}`,
         });
@@ -228,7 +278,7 @@ async function executeTriggerAutomation(): Promise<AutomationRunResult> {
         continue;
       }
 
-      const closed = await closeBrokerTrade(trade.id, exit.outcome, {
+      const closed = await close(trade.id, exit.outcome, {
         exitPrice: price,
         notes: `Automation closed this paper trade: ${exit.reason}`,
       });
@@ -246,6 +296,12 @@ async function executeTriggerAutomation(): Promise<AutomationRunResult> {
     } catch (error) {
       result.errors.push(errorFor(trade.symbol, error));
     }
+  }
+
+  if (shadowTradesClosed > 0) {
+    await evaluateAndPersistAllStrategies({
+      startingCapital: scan?.budget?.capital,
+    }).catch(() => undefined);
   }
 
   return result;
@@ -458,7 +514,12 @@ export async function sendTriggerNotification(
   return { delivered: false, attempts: totalAttempts, errors };
 }
 
-async function getLatestPrice(symbol: string): Promise<number> {
+export function isFreshQuote(timestamp: number): boolean {
+  const age = Date.now() - timestamp * 1000;
+  return Number.isFinite(age) && age >= -5000 && age <= 120_000;
+}
+
+async function getLatestQuote(symbol: string) {
   const instrument = resolveInstrument({ symbol });
   const quote =
     instrument.assetClass === "crypto"
@@ -469,7 +530,7 @@ async function getLatestPrice(symbol: string): Promise<number> {
     throw new Error(`No valid market price returned for ${symbol}.`);
   }
 
-  return quote.price;
+  return quote;
 }
 
 export function isPullbackSetup(entry: WatchlistEntry): boolean {

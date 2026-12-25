@@ -10,4 +10,12 @@
  */
 export type * from './models/TradeLifecycleEntry'
 export type * from './models/ThesisRecord'
+export type * from './models/TradeIntelligenceRecord'
+export type * from './models/AutonomousAccountConfig'
+export type * from './models/StrategyProfile'
+export type * from './models/OptimizationActivityEvent'
+export type * from './models/AutonomousDecisionAudit'
+export type * from './models/PortfolioEquitySnapshot'
+export type * from './models/AiUsageLedger'
+export type * from './models/ShadowTradeEvaluation'
 export type * from './commonInputTypes'

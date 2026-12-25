@@ -64,7 +64,9 @@ export function useWatchlist({
       });
     }
 
-    const pendingEntries = entries.filter((entry) => isTriggeredReviewStatus(entry.status));
+    const pendingEntries = entries.filter((entry) =>
+      isTriggeredReviewStatus(entry.status) && entry.gateStatus === 'APPROVED');
+    setPendingConfirmationEntry(current => pendingEntries.find(entry => entry.id === current?.id) ?? null);
     const newestPendingEntry = pendingEntries.find((entry) => !knownPendingIds.current.has(entry.id));
 
     pendingEntries.forEach((entry) => knownPendingIds.current.add(entry.id));

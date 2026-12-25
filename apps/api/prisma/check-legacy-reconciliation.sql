@@ -10,7 +10,8 @@ SELECT
     WHEN migration_name IN (
       '20260703034147_init_postgres',
       '20261215120000_p2_indexes_and_alignment',
-      '20261215130000_align_legacy_ledger_key'
+      '20261215130000_align_legacy_ledger_key',
+      '20261223150000_adaptive_strategy_engine'
     ) THEN 'TRACKED_IN_REPO'
     ELSE 'HISTORICAL_EXTRA_MIGRATION'
   END AS classification
@@ -20,7 +21,18 @@ ORDER BY migration_name;
 SELECT
   tablename AS table_name,
   CASE
-    WHEN tablename IN ('TradeLifecycleEntry', 'ThesisRecord') THEN 'ACTIVE_APP_TABLE'
+    WHEN tablename IN (
+      'TradeLifecycleEntry',
+      'ThesisRecord',
+      'TradeIntelligenceRecord',
+      'AutonomousAccountConfig',
+      'StrategyProfile',
+      'OptimizationActivityEvent',
+      'AutonomousDecisionAudit',
+      'PortfolioEquitySnapshot',
+      'AiUsageLedger',
+      'ShadowTradeEvaluation'
+    ) THEN 'ACTIVE_APP_TABLE'
     WHEN tablename = '_prisma_migrations' THEN 'PRISMA_METADATA'
     WHEN tablename IN ('BrokerOrder', 'TradingControl') THEN 'LEGACY_UNREFERENCED_TABLE'
     ELSE 'OTHER_TABLE'

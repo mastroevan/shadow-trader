@@ -138,6 +138,7 @@ export function WatchlistCard({
                     </div>
 
                     <div className="grid min-w-full gap-2 sm:min-w-[360px] sm:grid-cols-[1fr_auto_auto]">
+                      {entry.gateStatus === 'APPROVED' && <>
                       <label className="grid gap-1 text-xs font-bold uppercase text-amber-900 dark:text-amber-300">
                         Qty
                         <input
@@ -155,6 +156,7 @@ export function WatchlistCard({
                       >
                         {updatingStatusId === entry.id ? 'Opening...' : 'Confirm Open Trade'}
                       </button>
+                      </>}
                       <button
                         type="button"
                         disabled={updatingStatusId === entry.id}
@@ -190,7 +192,10 @@ export function WatchlistCard({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                     <span className="text-lg font-bold tracking-normal text-zinc-950 dark:text-zinc-50">
-                      {entry.symbol}
+                      {entry.symbol}{entry.skippedTrigger ? ' · Skipped until rescan' : ''}
+                      {entry.researchUntil && <span className="ml-2 text-xs font-normal">
+                        AI research · valid until {new Date(entry.researchUntil).toLocaleTimeString()}
+                      </span>}
                     </span>
                     <span
                       className={`rounded-full px-2 py-1 text-[11px] font-bold ${directionClass(

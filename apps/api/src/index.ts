@@ -1,7 +1,13 @@
 import "./loadEnv";
 import { waitForActiveAutomation } from "./services/automation";
 import { createApp } from "./app";
-import { startAutomationScheduler, stopAutomationScheduler } from "./services/automationScheduler";
+import {
+  automationStatus,
+  markRecoveryFailedFailClosed,
+  recoverAutomationScheduler,
+  startAutomationScheduler,
+  stopAutomationScheduler,
+} from "./services/automationScheduler";
 import { disconnectDb } from "./services/db";
 import { closeAllMarketStreams } from "./services/marketStream";
 import { startStartupScanner, stopStartupScanner } from "./services/startupScanner";
@@ -15,8 +21,36 @@ const server = app.listen(PORT, () => {
     message: `Shadow Trader API running on port ${PORT}`,
     port: String(PORT),
   });
-  startAutomationScheduler();
-  startStartupScanner();
+  // Complete persisted account recovery & Emergency Stop restoration BEFORE starting scheduler ticks.
+  // Fail closed: never start automation scheduler or startup scanner if persisted safety settings cannot be verified.
+  void recoverAutomationScheduler()
+    .then((recovery) => {
+      if (shuttingDown) return;
+      if (recovery.failed) {
+        logger.error("service.startup_fail_closed", {
+          failureCode: recovery.failureCode,
+          attempts: recovery.attempts,
+          message:
+            recovery.failureReason ??
+            "Startup safety recovery failed; automation scheduler and startup scanner halted fail-closed.",
+        });
+        return;
+      }
+      startAutomationScheduler();
+      startStartupScanner(
+        () =>
+          !automationStatus().recoveryFailed &&
+          !automationStatus().recovering &&
+          !automationStatus().emergencyStop
+      );
+    })
+    .catch((error) => {
+      markRecoveryFailedFailClosed("Unexpected startup recovery error; automation halted fail-closed.");
+      logger.error("service.recovery_fatal", {
+        error,
+        message: "Unexpected failure recovering persisted autonomous state on startup; automation halted fail-closed.",
+      });
+    });
 });
 
 const SHUTDOWN_TIMEOUT_MS = (() => {

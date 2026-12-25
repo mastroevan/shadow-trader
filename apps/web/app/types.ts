@@ -213,6 +213,8 @@ export type RiskGateCheckItem = {
 };
 
 export type SavedWatchlistEntry = {
+  skippedTrigger?: boolean;
+  researchUntil?: number;
   id: string;
   symbol: string;
   direction: string;
@@ -562,5 +564,263 @@ export type BrokerStatusResult = {
   defaultEquitiesBroker: BrokerType;
   defaultCryptoBroker: BrokerType;
   anyConfigured: boolean;
+};
+
+export type StrategyState =
+  | 'INSUFFICIENT_DATA'
+  | 'OBSERVATION'
+  | 'ACTIVE'
+  | 'PREFERRED'
+  | 'REDUCED_PRIORITY'
+  | 'SUSPENDED'
+  | 'RECOVERY';
+
+export type ScoreComponentBreakdown = {
+  component: string;
+  label: string;
+  weight: number;
+  rawScore: number;
+  weightedContribution: number;
+  rationale: string;
+};
+
+export type StrategyScoreBreakdown = {
+  policyVersion: string;
+  rawCompositeScore: number;
+  shrinkageWeight: number;
+  shrinkagePriorK: number;
+  backtestPriorAdjustment: number;
+  finalScore: number;
+  confidenceLevel: 'INSUFFICIENT' | 'LOW' | 'MODERATE' | 'HIGH';
+  components: ScoreComponentBreakdown[];
+  methodologyNote: string;
+};
+
+export type StrategyLeaderboardItem = {
+  strategyId: string;
+  name: string;
+  state: StrategyState;
+  score: number;
+  allocationPct: number;
+  sampleSize: number;
+  winRate: number | null;
+  expectancyDollars: number | null;
+  expectancyR: number | null;
+  profitFactor: number | null;
+  netPnl: number;
+  maxDrawdownPct: number;
+  confidence: 'INSUFFICIENT' | 'LOW' | 'MODERATE' | 'HIGH';
+  degradationReason: string | null;
+  scoreBreakdown: StrategyScoreBreakdown;
+  recoveryStats?: {
+    closedShadowTrades: number;
+    shadowWinRate: number | null;
+    shadowExpectancyR: number | null;
+    recoveryForwardTrades: number;
+  };
+};
+
+export type PortfolioOverviewMetrics = {
+  startingCapital: number;
+  currentEquity: number;
+  availableCapital: number;
+  reservedCapital: number;
+  reservedRisk: number;
+  realizedPnl: number;
+  unrealizedPnl: number;
+  totalReturnPct: number;
+  dailyLossLimit: number;
+  cumulativeLossLimit: number;
+  dailyLossUsed: number;
+  cumulativeLossUsed: number;
+  dailyLossRemaining: number;
+  cumulativeLossRemaining: number;
+  effectiveRiskRemaining: number;
+  currentDrawdown: number;
+  currentDrawdownPct: number;
+  maxDrawdown: number;
+  maxDrawdownPct: number;
+  openPositionCount: number;
+  totalExposurePct: number;
+  consecutiveLosses: number;
+  circuitBreakerTripped: boolean;
+  circuitBreakerReasons: string[];
+};
+
+export type OptimizationActivityItem = {
+  id: string;
+  eventType: string;
+  severity: 'INFO' | 'WARN' | 'CRITICAL';
+  symbol: string | null;
+  strategyId: string | null;
+  title: string;
+  detail: string;
+  createdAt: string;
+};
+
+export type DecisionAuditItem = {
+  id: string;
+  requestId: string | null;
+  cycleId: string | null;
+  tradeId: string | null;
+  symbol: string;
+  assetClass: string | null;
+  strategyId: string | null;
+  strategyVersion: string | null;
+  marketRegime: string | null;
+  dataFreshnessMs: number | null;
+  strategyScore: number | null;
+  gatekeeperResult: string | null;
+  decisionOutcome: string;
+  explanation: string;
+  executionResult: string | null;
+  failureReason: string | null;
+  riskBudgetBefore: Record<string, unknown> | null;
+  riskBudgetAfter: Record<string, unknown> | null;
+  details: Record<string, unknown>;
+  createdAt: string;
+};
+
+export type AiBudgetStatus = {
+  dateKey: string;
+  dailyLimit: number;
+  requestsToday: number;
+  remainingBudget: number;
+  successCount: number;
+  errorCount: number;
+  fallbackCount: number;
+  screenedCount: number;
+  acceptedCount: number;
+  rejectedCount: number;
+  activeRequests: number;
+  maxConcurrentRequests: number;
+  lastSuccessAt: string | null;
+  lastResearchCycleAt: string | null;
+  lastErrorAt: string | null;
+  lastErrorMessage: string | null;
+  providerErrors: Record<string, number>;
+  billingPausedUntil: string | null;
+  trackingAvailable?: boolean;
+  trackingError?: string | null;
+};
+
+export type PerformanceIntelligenceOverview = {
+  generatedAt: string;
+  policyVersion: string;
+  safety: {
+    liveTradingDisabled: boolean;
+    paperOnlyEnforced: boolean;
+    emergencyStop: boolean;
+    requiresReArm: boolean;
+    recoveryFailed?: boolean;
+    recoveryError?: string | null;
+    reconciliationRequired?: boolean;
+    reconciliationReason?: string | null;
+    emergencyStopPersistencePending?: boolean;
+    emergencyStopPersistenceError?: string | null;
+    emergencyStopLocalLatchActive?: boolean;
+    emergencyStopDurabilityError?: string | null;
+  };
+  accountConfig: {
+    startingCapital: number;
+    maxDailyLoss: number;
+    maxCumulativeLoss: number;
+    autonomousEnabled: boolean;
+    mode: string;
+    emergencyStop: boolean;
+    requiresReArm: boolean;
+    lastReconciledAt: string | null;
+  };
+  portfolio: PortfolioOverviewMetrics;
+  overallMetrics: {
+    totalTrades: number;
+    winningTrades: number;
+    losingTrades: number;
+    breakevenTrades: number;
+    winRate: number | null;
+    profitFactor: number | null;
+    expectedValuePerTrade: number | null;
+    expectancyR: number | null;
+    sharpeRatio: number | null;
+    sortinoRatio: number | null;
+    sharpeAssumptions: string;
+    recoveryFactor: number | null;
+    maxDrawdown: number;
+    maxDrawdownPct: number;
+    totalTransactionCosts: number;
+  };
+  strategies: StrategyLeaderboardItem[];
+  marketRegimePanel: {
+    currentRegime: string;
+    currentRegimeLabel: string;
+    confidence: number | null;
+    dataQuality: string;
+    observedBySymbol: Record<string, string>;
+    compatibleStrategies: Array<{
+      strategyId: string;
+      name: string;
+      state: StrategyState;
+      score: number;
+      empiricalEvidence: boolean;
+      regimeSampleSize: number;
+    }>;
+    avoidedStrategies: Array<{
+      strategyId: string;
+      name: string;
+      state: StrategyState;
+      score: number;
+      reason: string;
+    }>;
+  };
+  charts: {
+    equityCurve: Array<{
+      index: number;
+      date: string;
+      equity: number;
+      cumulativeReturnPct: number;
+      drawdown: number;
+      drawdownPct: number;
+      label: string;
+    }>;
+    rollingExpectancy: Array<{
+      tradeNumber: number;
+      date: string;
+      symbol: string;
+      rollingExpectancyDollars: number | null;
+      rollingExpectancyR: number | null;
+      rollingWinRate: number | null;
+      cumulativePnl: number;
+    }>;
+    strategyComparison: Array<{
+      strategyId: string;
+      name: string;
+      score: number;
+      netPnl: number;
+      winRate: number;
+      sampleSize: number;
+    }>;
+    winLossDistribution: Array<{ label: string; count: number }>;
+    performanceByRegime: Array<{
+      regime: string;
+      label: string;
+      trades: number;
+      winRate: number | null;
+      netPnl: number;
+      expectancyDollars: number | null;
+      profitFactor: number | null;
+    }>;
+    performanceByAssetClass: Array<{
+      assetClass: string;
+      label: string;
+      trades: number;
+      winRate: number | null;
+      netPnl: number;
+      expectancyDollars: number | null;
+      profitFactor: number | null;
+    }>;
+  };
+  activityFeed: OptimizationActivityItem[];
+  decisionAudits: DecisionAuditItem[];
+  aiBudget: AiBudgetStatus;
 };
 

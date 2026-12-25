@@ -357,18 +357,21 @@ test('full desk workflow: crypto/stock scan, freshness, risk rejection, paper-tr
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: js });
 
-  // 1. Triggered Review modal auto-opens for pending confirmation & displays risk rejection on TSLA
+  // Rejected TSLA stays visible with its reason, but only approved MSFT prompts.
   const initialDialog = page.locator('dialog[open]');
   await initialDialog.waitFor();
-  await initialDialog.getByText(/Trade setup triggered: TSLA/i).waitFor();
-  await initialDialog.getByText(/Risk\/Reward ratio 1\.00 is below minimum 2\.00/i).waitFor();
-  assert.equal(await initialDialog.getByRole('button', { name: /Confirm Open Trade/i }).isDisabled(), true);
+  await initialDialog.getByText(/Trade setup triggered: MSFT/i).waitFor();
+  assert.equal(await initialDialog.getByText(/TSLA/).count(), 0);
+  assert.equal(await initialDialog.getByRole('button', { name: /Confirm Open Trade/i }).isDisabled(), false);
   await page.keyboard.press('Escape');
   await initialDialog.waitFor({ state: 'detached' });
   // The trigger notification can cover Scan Setup with the Linux runner's fonts.
   const dismissNotice = page.getByRole('button', { name: 'Dismiss notification' });
   await dismissNotice.click();
   await dismissNotice.waitFor({ state: 'detached' });
+
+  await page.getByText(/Risk\/Reward ratio 1\.00 is below minimum 2\.00/i).first().waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Confirm Open Trade' }).count(), 1);
 
   // 2. Scan BTC/USD (crypto): verifies Coinbase freshness indicator and auto-saved watchlist card
   await page.getByRole('button', { name: /Scan Setup/i }).click();
@@ -631,7 +634,7 @@ test('model comparison, historical vs synthetic backtest labels, theme/viewport 
   // 3. Desktop & mobile viewport + light/dark theme toggle
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
-    const themeSwitch = page.getByRole('switch');
+    const themeSwitch = page.getByRole('switch', { name: /Switch to .* mode/i });
     const beforeDark = await page.evaluate(() => document.documentElement.classList.contains('dark'));
     await themeSwitch.click();
     const afterDark = await page.evaluate(() => document.documentElement.classList.contains('dark'));
@@ -860,4 +863,52 @@ test('backtest capital validation, expanded lookbacks, zero-trade diagnostics, p
       assert.equal(await btDialog.isVisible(), true);
     }
   }
+});
+
+test('paper switch syncs with server and emergency stop requires explicit resume', async (t) => {
+  const { js, css } = await getBundledAssets();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const status = { available: true, mode: 'review', revision: '0', intervalMs: 60000 };
+  const changes = [];
+  await page.route('**/*', route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    if (path.endsWith('/automation/mode')) {
+      const body = req.postDataJSON();
+      assert.equal(body.revision, status.revision);
+      if (body.budget) status.budget = body.budget;
+      changes.push(body.mode);
+      status.mode = body.mode;
+      status.revision = String(changes.length);
+    }
+    if (path.includes('/automation/')) return route.fulfill({ json: status });
+    if (path.includes('/api/backend/')) return route.fulfill({ json: { entries: [] } });
+    return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
+  });
+  await page.goto('http://localhost:3000/');
+  await page.addStyleTag({ content: css });
+  await page.addScriptTag({ content: js });
+  const toggle = page.getByRole('switch', { name: 'Automatic paper entries' });
+  await toggle.click();
+  await page.getByText(/Automatic entries and exits/).waitFor();
+  assert.equal(await toggle.getAttribute('aria-checked'), 'true');
+  await page.getByRole('button', { name: 'Emergency stop' }).click();
+  await page.getByText(/unmonitored/).waitFor();
+  assert.equal(await toggle.isDisabled(), true);
+  await page.getByRole('button', { name: 'Resume review' }).click();
+  await page.getByText(/Review entries/).waitFor();
+  assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+  assert.deepEqual(changes, ['automatic', 'stopped', 'review']);
+  await page.getByText('Set up autonomous research').click();
+  await page.getByLabel('Paper capital ($)').fill('5000');
+  await page.getByLabel('Daily loss limit ($)').fill('500');
+  await page.getByLabel('Total loss limit ($)').fill('250');
+  await page.getByText('Start paper research').click();
+  assert.equal(changes.length, 3);
+  await page.getByLabel('Daily loss limit ($)').fill('50');
+  await page.getByText('Start paper research').click();
+  await page.getByText('AI research · Enabled').waitFor();
+  assert.deepEqual(status.budget, {capital:5000,dailyLoss:50,totalLoss:250});
 });

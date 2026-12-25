@@ -49,3 +49,43 @@ export type TradeLifecycleEntry = Prisma.TradeLifecycleEntryModel
  * 
  */
 export type ThesisRecord = Prisma.ThesisRecordModel
+/**
+ * Model TradeIntelligenceRecord
+ * 
+ */
+export type TradeIntelligenceRecord = Prisma.TradeIntelligenceRecordModel
+/**
+ * Model AutonomousAccountConfig
+ * 
+ */
+export type AutonomousAccountConfig = Prisma.AutonomousAccountConfigModel
+/**
+ * Model StrategyProfile
+ * 
+ */
+export type StrategyProfile = Prisma.StrategyProfileModel
+/**
+ * Model OptimizationActivityEvent
+ * 
+ */
+export type OptimizationActivityEvent = Prisma.OptimizationActivityEventModel
+/**
+ * Model AutonomousDecisionAudit
+ * 
+ */
+export type AutonomousDecisionAudit = Prisma.AutonomousDecisionAuditModel
+/**
+ * Model PortfolioEquitySnapshot
+ * 
+ */
+export type PortfolioEquitySnapshot = Prisma.PortfolioEquitySnapshotModel
+/**
+ * Model AiUsageLedger
+ * 
+ */
+export type AiUsageLedger = Prisma.AiUsageLedgerModel
+/**
+ * Model ShadowTradeEvaluation
+ * 
+ */
+export type ShadowTradeEvaluation = Prisma.ShadowTradeEvaluationModel

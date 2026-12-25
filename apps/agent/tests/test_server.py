@@ -517,3 +517,24 @@ def test_blank_model_override_uses_default_and_invalid_config_does_not_break_hea
         assert data["status"] == "ok"
         assert data["provider"] == "openai"
         assert data["model"] == ""
+
+
+def test_build_structured_prompt_includes_adaptive_strategy_context():
+    req = AnalyzeRequest(
+        symbol="NVDA",
+        quote={"price": 120.5},
+        preferredStrategy="VWAP_PULLBACK",
+        marketRegime="STRONG_BULLISH_TREND",
+        strategyContext={
+            "strategyId": "VWAP_PULLBACK",
+            "strategyName": "VWAP Pullback",
+            "state": "ACTIVE",
+            "score": 68.5,
+            "marketRegime": "STRONG_BULLISH_TREND",
+        },
+    )
+    prompt = build_structured_prompt(req)
+    assert "ADAPTIVE STRATEGY CONTEXT" in prompt
+    assert "VWAP Pullback (VWAP_PULLBACK)" in prompt
+    assert "STRONG_BULLISH_TREND" in prompt
+    assert "ACTIVE / 68.5" in prompt

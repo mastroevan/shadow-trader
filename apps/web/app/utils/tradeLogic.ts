@@ -203,7 +203,7 @@ export function getMarketCondition(signals: SignalDetail[]): string {
 
 export function getTriggerType(thesis: TradingThesis): string {
   const setupType = thesis.setup?.setupType;
-  if (setupType && setupType !== 'NO_TRADE') return setupType;
+  if (setupType) return setupType;
 
   const text = `${thesis.tradePlan?.entryTrigger ?? ''} ${thesis.setup?.entryZone ?? ''}`.toLowerCase();
   if (text.includes('breakout') || text.includes('above') || text.includes('below')) return 'BREAKOUT';

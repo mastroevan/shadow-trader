@@ -27,6 +27,15 @@ import {
 } from "../watchlist";
 import { runTriggerAutomation } from "../automation";
 
+test.afterEach(async () => {
+  if (!process.env.TEST_DATABASE_URL || !process.env.DATABASE_URL) return;
+  try {
+    await (await getDb()).tradeIntelligenceRecord.deleteMany({});
+  } catch {
+    // Ignore if DB was not initialized by this test
+  }
+});
+
 function order(id: string, status: BrokerOrderResponse["status"], filledQty: number, fillPrice: number | null): BrokerOrderResponse {
   return {
     broker: "ALPACA", orderId: id, symbol: "NVDA", side: "BUY", qty: 10,

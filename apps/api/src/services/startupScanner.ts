@@ -2,6 +2,7 @@ import { analyzeSetup, getThesisNumber, getThesisString } from "./setupAnalysis"
 import { upsertWatchlistEntry } from "./watchlist";
 import type { AssetClass } from "../types/market";
 import { isCryptoInstrument } from "../utils/symbols";
+import { recordAiRequestOutcome, reserveAiRequestBudget } from "./intelligence/aiBudgetManager";
 
 type StartupScanCandidate = {
   symbol: string;
@@ -32,8 +33,11 @@ let startupScanTimer: NodeJS.Timeout | null = null;
 const DEFAULT_STOCK_TICKERS = ["NVDA", "AAPL", "MSFT", "TSLA", "META"];
 const DEFAULT_CRYPTO_TICKERS = ["BTC/USD", "ETH/USD", "SOL/USD"];
 
-export function startStartupScanner() {
+export function startStartupScanner(canRun?: () => boolean) {
   if (startupScanStarted || !isStartupScanEnabled()) {
+    return;
+  }
+  if (canRun && !canRun()) {
     return;
   }
 
@@ -47,8 +51,12 @@ export function startStartupScanner() {
 
   startupScanTimer = setTimeout(() => {
     startupScanTimer = null;
+    if (canRun && !canRun()) {
+      startupScanStarted = false;
+      return;
+    }
     scanController = new AbortController();
-    activeScan = runStartupScan(scanController.signal).then((result) => {
+    activeScan = runStartupScan(scanController.signal, canRun).then((result) => {
       console.log("Startup ticker scan completed", {
         scanned: result.scanned,
         added: result.added,
@@ -79,7 +87,10 @@ export function stopStartupScanner() {
   return activeScan ?? Promise.resolve();
 }
 
-export async function runStartupScan(signal?: AbortSignal): Promise<StartupScanResult> {
+export async function runStartupScan(
+  signal?: AbortSignal,
+  canRun?: () => boolean
+): Promise<StartupScanResult> {
   const candidates = getStartupScanCandidates();
   const threshold = getConfidenceThreshold();
   const result: StartupScanResult = {
@@ -92,13 +103,28 @@ export async function runStartupScan(signal?: AbortSignal): Promise<StartupScanR
   };
 
   for (const candidate of candidates) {
-    if (signal?.aborted) break;
+    if (signal?.aborted || (canRun && !canRun())) break;
+    const reservation = await reserveAiRequestBudget();
+    if (!reservation.allowed) {
+      result.skipped.push({
+        symbol: candidate.symbol,
+        confidenceScore: null,
+        reason: reservation.code,
+      });
+      break;
+    }
     result.scanned += 1;
     try {
       const analysis = await analyzeSetup({
         symbol: candidate.symbol,
         assetClass: candidate.assetClass,
         timeframe: process.env.STARTUP_SCAN_TIMEFRAME ?? "5m",
+      });
+      await recordAiRequestOutcome({
+        outcome: analysis.agentStatus === "AI_AGENT" ? "SUCCESS" : "FALLBACK",
+        errorCode: analysis.agentStatus === "AI_AGENT" ? null : (analysis.agentFailure?.reason ?? "RULE_BASED_FALLBACK"),
+        errorMessage: analysis.agentStatus === "AI_AGENT" ? null : (analysis.agentFailure?.message ?? null),
+        alreadyReserved: true,
       });
       const confidenceScore = normalizeConfidenceScore(
         getThesisNumber(analysis.thesis, "confidenceScore")
@@ -122,45 +148,16 @@ export async function runStartupScan(signal?: AbortSignal): Promise<StartupScanR
         continue;
       }
 
-      await upsertWatchlistEntry({
-        symbol: analysis.meta.symbol,
-        direction: getThesisString(analysis.thesis, "direction", "NEUTRAL"),
-        suggestedAction: getThesisString(analysis.thesis, "suggestedAction", "WATCH"),
-        confidenceScore,
-        startPrice: analysis.quote.price,
-        thesis: getThesisString(analysis.thesis, "thesis", ""),
-        entryTrigger: getNestedString(
-          analysis.thesis,
-          ["tradePlan", "entryTrigger"],
-          getDefaultEntryTrigger(analysis.thesis)
-        ) ?? getDefaultEntryTrigger(analysis.thesis),
-        invalidation: getNestedString(
-          analysis.thesis,
-          ["tradePlan", "invalidation"],
-          getDefaultInvalidation(analysis.thesis)
-        ) ?? getDefaultInvalidation(analysis.thesis),
-        entryZone: getNestedString(analysis.thesis, ["setup", "entryZone"]),
-        stopLossTrigger: getNestedString(analysis.thesis, ["setup", "stopLoss"]),
-        takeProfitTrigger: getNestedString(analysis.thesis, ["setup", "takeProfit"]),
-        watchConditions: getWatchConditions(analysis.thesis),
-        riskExplanation: getThesisString(analysis.thesis, "riskExplanation", ""),
-        news: analysis.news.slice(0, 5).map((item) => ({
-          headline: item.headline,
-          source: item.source,
-          url: item.url,
-        })),
-        traceId: analysis.traceId,
-        volumeConfirmation: analysis.riskFields.volumeConfirmation,
-        volumeRatio: analysis.riskFields.volumeRatio,
-        trendStrength: analysis.riskFields.trendStrength,
-        marketCondition: analysis.riskFields.marketCondition,
-        triggerType: analysis.riskFields.triggerType,
-        timeHorizon: getThesisString(analysis.thesis, "timeHorizon", "1W"),
-        status: "Watching",
-      });
+      await upsertWatchlistEntry(watchInput(analysis, confidenceScore));
 
       result.added += 1;
     } catch (error) {
+      await recordAiRequestOutcome({
+        outcome: "ERROR",
+        errorCode: "STARTUP_SCAN_ERROR",
+        errorMessage: error instanceof Error ? error.message : String(error),
+        alreadyReserved: true,
+      });
       result.errors.push({
         symbol: candidate.symbol,
         message: error instanceof Error ? error.message : String(error),
@@ -179,14 +176,14 @@ function isStartupScanEnabled() {
   return configured === "true" || configured === "1" || configured === "on";
 }
 
-function getStartupScanCandidates(): StartupScanCandidate[] {
+export function getStartupScanCandidates(expanded = false): StartupScanCandidate[] {
   const stockTickers = parseTickerList(
     process.env.STARTUP_SCAN_STOCK_TICKERS,
-    DEFAULT_STOCK_TICKERS
+    expanded ? [...DEFAULT_STOCK_TICKERS, "AMZN", "GOOGL", "AMD", "NFLX", "AVGO", "JPM", "DIS"] : DEFAULT_STOCK_TICKERS
   ).map((symbol) => ({ symbol, assetClass: "stock" as const }));
   const cryptoTickers = parseTickerList(
     process.env.STARTUP_SCAN_CRYPTO_TICKERS,
-    DEFAULT_CRYPTO_TICKERS
+    expanded ? [...DEFAULT_CRYPTO_TICKERS, "LTC/USD", "LINK/USD", "ADA/USD", "AVAX/USD", "DOGE/USD"] : DEFAULT_CRYPTO_TICKERS
   ).map((symbol) => ({ symbol, assetClass: "crypto" as const }));
   const allTickers = parseMixedTickerList(process.env.STARTUP_SCAN_TICKERS);
   const candidates = [...stockTickers, ...cryptoTickers, ...allTickers];
@@ -242,7 +239,7 @@ export function getConfidenceThreshold() {
   return normalizeConfidenceScore(parsed) ?? 0.75;
 }
 
-function normalizeConfidenceScore(score: number | null): number | null {
+export function normalizeConfidenceScore(score: number | null): number | null {
   if (typeof score !== "number" || !Number.isFinite(score)) return null;
   if (score > 1 && score <= 100) return score / 100;
 
@@ -309,4 +306,45 @@ function getDefaultInvalidation(thesis: unknown) {
 
 function formatPercent(value: number) {
   return `${Math.round(value * 100)}%`;
+}
+
+
+export function watchInput(analysis: Awaited<ReturnType<typeof analyzeSetup>>, confidenceScore: number):
+  Parameters<typeof upsertWatchlistEntry>[0] {
+  return {
+    symbol: analysis.meta.symbol,
+    direction: getThesisString(analysis.thesis, "direction", "NEUTRAL"),
+    suggestedAction: getThesisString(analysis.thesis, "suggestedAction", "WATCH"),
+    confidenceScore,
+    startPrice: analysis.quote.price,
+    thesis: getThesisString(analysis.thesis, "thesis", ""),
+    entryTrigger: getNestedString(
+      analysis.thesis,
+      ["tradePlan", "entryTrigger"],
+      getDefaultEntryTrigger(analysis.thesis)
+    ) ?? getDefaultEntryTrigger(analysis.thesis),
+    invalidation: getNestedString(
+      analysis.thesis,
+      ["tradePlan", "invalidation"],
+      getDefaultInvalidation(analysis.thesis)
+    ) ?? getDefaultInvalidation(analysis.thesis),
+    entryZone: getNestedString(analysis.thesis, ["setup", "entryZone"]),
+    stopLossTrigger: getNestedString(analysis.thesis, ["setup", "stopLoss"]),
+    takeProfitTrigger: getNestedString(analysis.thesis, ["setup", "takeProfit"]),
+    watchConditions: getWatchConditions(analysis.thesis),
+    riskExplanation: getThesisString(analysis.thesis, "riskExplanation", ""),
+    news: analysis.news.slice(0, 5).map((item) => ({
+      headline: item.headline,
+      source: item.source,
+      url: item.url,
+    })),
+    traceId: analysis.traceId,
+    volumeConfirmation: analysis.riskFields.volumeConfirmation,
+    volumeRatio: analysis.riskFields.volumeRatio,
+    trendStrength: analysis.riskFields.trendStrength,
+    marketCondition: analysis.riskFields.marketCondition,
+    triggerType: analysis.riskFields.triggerType,
+    timeHorizon: getThesisString(analysis.thesis, "timeHorizon", "1W"),
+    status: "Watching",
+  };
 }

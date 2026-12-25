@@ -43,8 +43,10 @@ import { AnalysisDetailsModal } from './components/AnalysisDetailsModal';
 import { WatchlistThesisModal } from './components/WatchlistThesisModal';
 import { WatchlistCard } from './components/WatchlistCard';
 import { TradeListCard } from './components/TradeListCard';
+import { PaperAutomation } from './components/PaperAutomation';
 import { PendingConfirmationModal } from './components/PendingConfirmationModal';
 import { TrustLedgerCard } from './components/TrustLedgerCard';
+import { PerformanceIntelligenceSection } from './components/intelligence/PerformanceIntelligenceSection';
 import { BacktestModal } from './components/BacktestModal';
 import { ModelCompareModal } from './components/ModelCompareModal';
 import { BrokerModal } from './components/BrokerModal';
@@ -553,6 +555,8 @@ export default function Home() {
           )}
         </header>
 
+        <PaperAutomation refresh={loadWorkflow} />
+
         {/* Workspace Grid */}
         <div className="grid gap-4 xl:grid-cols-[260px_minmax(0,1fr)_360px]">
           <InstrumentRail
@@ -680,6 +684,8 @@ export default function Home() {
             />
           </div>
         </div>
+
+        <PerformanceIntelligenceSection />
       </div>
 
       {result && (

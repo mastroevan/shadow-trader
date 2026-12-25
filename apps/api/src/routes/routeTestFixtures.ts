@@ -6,6 +6,7 @@ import test from "node:test";
 import { Client } from "pg";
 import { createApp } from "../app";
 import { disconnectDb } from "../services/db";
+import { clearEmergencyStopLatchSync } from "../services/intelligence/emergencyStopLatch";
 
 export const dbTest = { skip: !process.env.TEST_DATABASE_URL };
 
@@ -18,6 +19,7 @@ export async function isolatedDatabase(t: test.TestContext) {
   const prevDbUrl = process.env.DATABASE_URL;
   t.after(async () => {
     await disconnectDb();
+    clearEmergencyStopLatchSync(url.href);
     if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = prevDbUrl;
     try {

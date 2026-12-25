@@ -398,7 +398,15 @@ type FieldRefInputType<Model, FieldType> = Model extends never ? never : FieldRe
 
 export const ModelName = {
   TradeLifecycleEntry: 'TradeLifecycleEntry',
-  ThesisRecord: 'ThesisRecord'
+  ThesisRecord: 'ThesisRecord',
+  TradeIntelligenceRecord: 'TradeIntelligenceRecord',
+  AutonomousAccountConfig: 'AutonomousAccountConfig',
+  StrategyProfile: 'StrategyProfile',
+  OptimizationActivityEvent: 'OptimizationActivityEvent',
+  AutonomousDecisionAudit: 'AutonomousDecisionAudit',
+  PortfolioEquitySnapshot: 'PortfolioEquitySnapshot',
+  AiUsageLedger: 'AiUsageLedger',
+  ShadowTradeEvaluation: 'ShadowTradeEvaluation'
 } as const
 
 export type ModelName = (typeof ModelName)[keyof typeof ModelName]
@@ -414,7 +422,7 @@ export type TypeMap<ExtArgs extends runtime.Types.Extensions.InternalArgs = runt
     omit: GlobalOmitOptions
   }
   meta: {
-    modelProps: "tradeLifecycleEntry" | "thesisRecord"
+    modelProps: "tradeLifecycleEntry" | "thesisRecord" | "tradeIntelligenceRecord" | "autonomousAccountConfig" | "strategyProfile" | "optimizationActivityEvent" | "autonomousDecisionAudit" | "portfolioEquitySnapshot" | "aiUsageLedger" | "shadowTradeEvaluation"
     txIsolationLevel: TransactionIsolationLevel
   }
   model: {
@@ -566,6 +574,598 @@ export type TypeMap<ExtArgs extends runtime.Types.Extensions.InternalArgs = runt
         }
       }
     }
+    TradeIntelligenceRecord: {
+      payload: Prisma.$TradeIntelligenceRecordPayload<ExtArgs>
+      fields: Prisma.TradeIntelligenceRecordFieldRefs
+      operations: {
+        findUnique: {
+          args: Prisma.TradeIntelligenceRecordFindUniqueArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$TradeIntelligenceRecordPayload> | null
+        }
+        findUniqueOrThrow: {
+          args: Prisma.TradeIntelligenceRecordFindUniqueOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$TradeIntelligenceRecordPayload>
+        }
+        findFirst: {
+          args: Prisma.TradeIntelligenceRecordFindFirstArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$TradeIntelligenceRecordPayload> | null
+        }
+        findFirstOrThrow: {
+          args: Prisma.TradeIntelligenceRecordFindFirstOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$TradeIntelligenceRecordPayload>
+        }
+        findMany: {
+          args: Prisma.TradeIntelligenceRecordFindManyArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$TradeIntelligenceRecordPayload>[]
+        }
+        create: {
+          args: Prisma.TradeIntelligenceRecordCreateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$TradeIntelligenceRecordPayload>
+        }
+        createMany: {
+          args: Prisma.TradeIntelligenceRecordCreateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        createManyAndReturn: {
+          args: Prisma.TradeIntelligenceRecordCreateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$TradeIntelligenceRecordPayload>[]
+        }
+        delete: {
+          args: Prisma.TradeIntelligenceRecordDeleteArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$TradeIntelligenceRecordPayload>
+        }
+        update: {
+          args: Prisma.TradeIntelligenceRecordUpdateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$TradeIntelligenceRecordPayload>
+        }
+        deleteMany: {
+          args: Prisma.TradeIntelligenceRecordDeleteManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateMany: {
+          args: Prisma.TradeIntelligenceRecordUpdateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateManyAndReturn: {
+          args: Prisma.TradeIntelligenceRecordUpdateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$TradeIntelligenceRecordPayload>[]
+        }
+        upsert: {
+          args: Prisma.TradeIntelligenceRecordUpsertArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$TradeIntelligenceRecordPayload>
+        }
+        aggregate: {
+          args: Prisma.TradeIntelligenceRecordAggregateArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.AggregateTradeIntelligenceRecord>
+        }
+        groupBy: {
+          args: Prisma.TradeIntelligenceRecordGroupByArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.TradeIntelligenceRecordGroupByOutputType>[]
+        }
+        count: {
+          args: Prisma.TradeIntelligenceRecordCountArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.TradeIntelligenceRecordCountAggregateOutputType> | number
+        }
+      }
+    }
+    AutonomousAccountConfig: {
+      payload: Prisma.$AutonomousAccountConfigPayload<ExtArgs>
+      fields: Prisma.AutonomousAccountConfigFieldRefs
+      operations: {
+        findUnique: {
+          args: Prisma.AutonomousAccountConfigFindUniqueArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousAccountConfigPayload> | null
+        }
+        findUniqueOrThrow: {
+          args: Prisma.AutonomousAccountConfigFindUniqueOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousAccountConfigPayload>
+        }
+        findFirst: {
+          args: Prisma.AutonomousAccountConfigFindFirstArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousAccountConfigPayload> | null
+        }
+        findFirstOrThrow: {
+          args: Prisma.AutonomousAccountConfigFindFirstOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousAccountConfigPayload>
+        }
+        findMany: {
+          args: Prisma.AutonomousAccountConfigFindManyArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousAccountConfigPayload>[]
+        }
+        create: {
+          args: Prisma.AutonomousAccountConfigCreateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousAccountConfigPayload>
+        }
+        createMany: {
+          args: Prisma.AutonomousAccountConfigCreateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        createManyAndReturn: {
+          args: Prisma.AutonomousAccountConfigCreateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousAccountConfigPayload>[]
+        }
+        delete: {
+          args: Prisma.AutonomousAccountConfigDeleteArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousAccountConfigPayload>
+        }
+        update: {
+          args: Prisma.AutonomousAccountConfigUpdateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousAccountConfigPayload>
+        }
+        deleteMany: {
+          args: Prisma.AutonomousAccountConfigDeleteManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateMany: {
+          args: Prisma.AutonomousAccountConfigUpdateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateManyAndReturn: {
+          args: Prisma.AutonomousAccountConfigUpdateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousAccountConfigPayload>[]
+        }
+        upsert: {
+          args: Prisma.AutonomousAccountConfigUpsertArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousAccountConfigPayload>
+        }
+        aggregate: {
+          args: Prisma.AutonomousAccountConfigAggregateArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.AggregateAutonomousAccountConfig>
+        }
+        groupBy: {
+          args: Prisma.AutonomousAccountConfigGroupByArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.AutonomousAccountConfigGroupByOutputType>[]
+        }
+        count: {
+          args: Prisma.AutonomousAccountConfigCountArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.AutonomousAccountConfigCountAggregateOutputType> | number
+        }
+      }
+    }
+    StrategyProfile: {
+      payload: Prisma.$StrategyProfilePayload<ExtArgs>
+      fields: Prisma.StrategyProfileFieldRefs
+      operations: {
+        findUnique: {
+          args: Prisma.StrategyProfileFindUniqueArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$StrategyProfilePayload> | null
+        }
+        findUniqueOrThrow: {
+          args: Prisma.StrategyProfileFindUniqueOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$StrategyProfilePayload>
+        }
+        findFirst: {
+          args: Prisma.StrategyProfileFindFirstArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$StrategyProfilePayload> | null
+        }
+        findFirstOrThrow: {
+          args: Prisma.StrategyProfileFindFirstOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$StrategyProfilePayload>
+        }
+        findMany: {
+          args: Prisma.StrategyProfileFindManyArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$StrategyProfilePayload>[]
+        }
+        create: {
+          args: Prisma.StrategyProfileCreateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$StrategyProfilePayload>
+        }
+        createMany: {
+          args: Prisma.StrategyProfileCreateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        createManyAndReturn: {
+          args: Prisma.StrategyProfileCreateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$StrategyProfilePayload>[]
+        }
+        delete: {
+          args: Prisma.StrategyProfileDeleteArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$StrategyProfilePayload>
+        }
+        update: {
+          args: Prisma.StrategyProfileUpdateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$StrategyProfilePayload>
+        }
+        deleteMany: {
+          args: Prisma.StrategyProfileDeleteManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateMany: {
+          args: Prisma.StrategyProfileUpdateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateManyAndReturn: {
+          args: Prisma.StrategyProfileUpdateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$StrategyProfilePayload>[]
+        }
+        upsert: {
+          args: Prisma.StrategyProfileUpsertArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$StrategyProfilePayload>
+        }
+        aggregate: {
+          args: Prisma.StrategyProfileAggregateArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.AggregateStrategyProfile>
+        }
+        groupBy: {
+          args: Prisma.StrategyProfileGroupByArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.StrategyProfileGroupByOutputType>[]
+        }
+        count: {
+          args: Prisma.StrategyProfileCountArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.StrategyProfileCountAggregateOutputType> | number
+        }
+      }
+    }
+    OptimizationActivityEvent: {
+      payload: Prisma.$OptimizationActivityEventPayload<ExtArgs>
+      fields: Prisma.OptimizationActivityEventFieldRefs
+      operations: {
+        findUnique: {
+          args: Prisma.OptimizationActivityEventFindUniqueArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$OptimizationActivityEventPayload> | null
+        }
+        findUniqueOrThrow: {
+          args: Prisma.OptimizationActivityEventFindUniqueOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$OptimizationActivityEventPayload>
+        }
+        findFirst: {
+          args: Prisma.OptimizationActivityEventFindFirstArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$OptimizationActivityEventPayload> | null
+        }
+        findFirstOrThrow: {
+          args: Prisma.OptimizationActivityEventFindFirstOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$OptimizationActivityEventPayload>
+        }
+        findMany: {
+          args: Prisma.OptimizationActivityEventFindManyArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$OptimizationActivityEventPayload>[]
+        }
+        create: {
+          args: Prisma.OptimizationActivityEventCreateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$OptimizationActivityEventPayload>
+        }
+        createMany: {
+          args: Prisma.OptimizationActivityEventCreateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        createManyAndReturn: {
+          args: Prisma.OptimizationActivityEventCreateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$OptimizationActivityEventPayload>[]
+        }
+        delete: {
+          args: Prisma.OptimizationActivityEventDeleteArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$OptimizationActivityEventPayload>
+        }
+        update: {
+          args: Prisma.OptimizationActivityEventUpdateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$OptimizationActivityEventPayload>
+        }
+        deleteMany: {
+          args: Prisma.OptimizationActivityEventDeleteManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateMany: {
+          args: Prisma.OptimizationActivityEventUpdateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateManyAndReturn: {
+          args: Prisma.OptimizationActivityEventUpdateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$OptimizationActivityEventPayload>[]
+        }
+        upsert: {
+          args: Prisma.OptimizationActivityEventUpsertArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$OptimizationActivityEventPayload>
+        }
+        aggregate: {
+          args: Prisma.OptimizationActivityEventAggregateArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.AggregateOptimizationActivityEvent>
+        }
+        groupBy: {
+          args: Prisma.OptimizationActivityEventGroupByArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.OptimizationActivityEventGroupByOutputType>[]
+        }
+        count: {
+          args: Prisma.OptimizationActivityEventCountArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.OptimizationActivityEventCountAggregateOutputType> | number
+        }
+      }
+    }
+    AutonomousDecisionAudit: {
+      payload: Prisma.$AutonomousDecisionAuditPayload<ExtArgs>
+      fields: Prisma.AutonomousDecisionAuditFieldRefs
+      operations: {
+        findUnique: {
+          args: Prisma.AutonomousDecisionAuditFindUniqueArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousDecisionAuditPayload> | null
+        }
+        findUniqueOrThrow: {
+          args: Prisma.AutonomousDecisionAuditFindUniqueOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousDecisionAuditPayload>
+        }
+        findFirst: {
+          args: Prisma.AutonomousDecisionAuditFindFirstArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousDecisionAuditPayload> | null
+        }
+        findFirstOrThrow: {
+          args: Prisma.AutonomousDecisionAuditFindFirstOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousDecisionAuditPayload>
+        }
+        findMany: {
+          args: Prisma.AutonomousDecisionAuditFindManyArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousDecisionAuditPayload>[]
+        }
+        create: {
+          args: Prisma.AutonomousDecisionAuditCreateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousDecisionAuditPayload>
+        }
+        createMany: {
+          args: Prisma.AutonomousDecisionAuditCreateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        createManyAndReturn: {
+          args: Prisma.AutonomousDecisionAuditCreateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousDecisionAuditPayload>[]
+        }
+        delete: {
+          args: Prisma.AutonomousDecisionAuditDeleteArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousDecisionAuditPayload>
+        }
+        update: {
+          args: Prisma.AutonomousDecisionAuditUpdateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousDecisionAuditPayload>
+        }
+        deleteMany: {
+          args: Prisma.AutonomousDecisionAuditDeleteManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateMany: {
+          args: Prisma.AutonomousDecisionAuditUpdateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateManyAndReturn: {
+          args: Prisma.AutonomousDecisionAuditUpdateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousDecisionAuditPayload>[]
+        }
+        upsert: {
+          args: Prisma.AutonomousDecisionAuditUpsertArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AutonomousDecisionAuditPayload>
+        }
+        aggregate: {
+          args: Prisma.AutonomousDecisionAuditAggregateArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.AggregateAutonomousDecisionAudit>
+        }
+        groupBy: {
+          args: Prisma.AutonomousDecisionAuditGroupByArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.AutonomousDecisionAuditGroupByOutputType>[]
+        }
+        count: {
+          args: Prisma.AutonomousDecisionAuditCountArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.AutonomousDecisionAuditCountAggregateOutputType> | number
+        }
+      }
+    }
+    PortfolioEquitySnapshot: {
+      payload: Prisma.$PortfolioEquitySnapshotPayload<ExtArgs>
+      fields: Prisma.PortfolioEquitySnapshotFieldRefs
+      operations: {
+        findUnique: {
+          args: Prisma.PortfolioEquitySnapshotFindUniqueArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PortfolioEquitySnapshotPayload> | null
+        }
+        findUniqueOrThrow: {
+          args: Prisma.PortfolioEquitySnapshotFindUniqueOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PortfolioEquitySnapshotPayload>
+        }
+        findFirst: {
+          args: Prisma.PortfolioEquitySnapshotFindFirstArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PortfolioEquitySnapshotPayload> | null
+        }
+        findFirstOrThrow: {
+          args: Prisma.PortfolioEquitySnapshotFindFirstOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PortfolioEquitySnapshotPayload>
+        }
+        findMany: {
+          args: Prisma.PortfolioEquitySnapshotFindManyArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PortfolioEquitySnapshotPayload>[]
+        }
+        create: {
+          args: Prisma.PortfolioEquitySnapshotCreateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PortfolioEquitySnapshotPayload>
+        }
+        createMany: {
+          args: Prisma.PortfolioEquitySnapshotCreateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        createManyAndReturn: {
+          args: Prisma.PortfolioEquitySnapshotCreateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PortfolioEquitySnapshotPayload>[]
+        }
+        delete: {
+          args: Prisma.PortfolioEquitySnapshotDeleteArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PortfolioEquitySnapshotPayload>
+        }
+        update: {
+          args: Prisma.PortfolioEquitySnapshotUpdateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PortfolioEquitySnapshotPayload>
+        }
+        deleteMany: {
+          args: Prisma.PortfolioEquitySnapshotDeleteManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateMany: {
+          args: Prisma.PortfolioEquitySnapshotUpdateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateManyAndReturn: {
+          args: Prisma.PortfolioEquitySnapshotUpdateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PortfolioEquitySnapshotPayload>[]
+        }
+        upsert: {
+          args: Prisma.PortfolioEquitySnapshotUpsertArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PortfolioEquitySnapshotPayload>
+        }
+        aggregate: {
+          args: Prisma.PortfolioEquitySnapshotAggregateArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.AggregatePortfolioEquitySnapshot>
+        }
+        groupBy: {
+          args: Prisma.PortfolioEquitySnapshotGroupByArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.PortfolioEquitySnapshotGroupByOutputType>[]
+        }
+        count: {
+          args: Prisma.PortfolioEquitySnapshotCountArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.PortfolioEquitySnapshotCountAggregateOutputType> | number
+        }
+      }
+    }
+    AiUsageLedger: {
+      payload: Prisma.$AiUsageLedgerPayload<ExtArgs>
+      fields: Prisma.AiUsageLedgerFieldRefs
+      operations: {
+        findUnique: {
+          args: Prisma.AiUsageLedgerFindUniqueArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AiUsageLedgerPayload> | null
+        }
+        findUniqueOrThrow: {
+          args: Prisma.AiUsageLedgerFindUniqueOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AiUsageLedgerPayload>
+        }
+        findFirst: {
+          args: Prisma.AiUsageLedgerFindFirstArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AiUsageLedgerPayload> | null
+        }
+        findFirstOrThrow: {
+          args: Prisma.AiUsageLedgerFindFirstOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AiUsageLedgerPayload>
+        }
+        findMany: {
+          args: Prisma.AiUsageLedgerFindManyArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AiUsageLedgerPayload>[]
+        }
+        create: {
+          args: Prisma.AiUsageLedgerCreateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AiUsageLedgerPayload>
+        }
+        createMany: {
+          args: Prisma.AiUsageLedgerCreateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        createManyAndReturn: {
+          args: Prisma.AiUsageLedgerCreateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AiUsageLedgerPayload>[]
+        }
+        delete: {
+          args: Prisma.AiUsageLedgerDeleteArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AiUsageLedgerPayload>
+        }
+        update: {
+          args: Prisma.AiUsageLedgerUpdateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AiUsageLedgerPayload>
+        }
+        deleteMany: {
+          args: Prisma.AiUsageLedgerDeleteManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateMany: {
+          args: Prisma.AiUsageLedgerUpdateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateManyAndReturn: {
+          args: Prisma.AiUsageLedgerUpdateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AiUsageLedgerPayload>[]
+        }
+        upsert: {
+          args: Prisma.AiUsageLedgerUpsertArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$AiUsageLedgerPayload>
+        }
+        aggregate: {
+          args: Prisma.AiUsageLedgerAggregateArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.AggregateAiUsageLedger>
+        }
+        groupBy: {
+          args: Prisma.AiUsageLedgerGroupByArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.AiUsageLedgerGroupByOutputType>[]
+        }
+        count: {
+          args: Prisma.AiUsageLedgerCountArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.AiUsageLedgerCountAggregateOutputType> | number
+        }
+      }
+    }
+    ShadowTradeEvaluation: {
+      payload: Prisma.$ShadowTradeEvaluationPayload<ExtArgs>
+      fields: Prisma.ShadowTradeEvaluationFieldRefs
+      operations: {
+        findUnique: {
+          args: Prisma.ShadowTradeEvaluationFindUniqueArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$ShadowTradeEvaluationPayload> | null
+        }
+        findUniqueOrThrow: {
+          args: Prisma.ShadowTradeEvaluationFindUniqueOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$ShadowTradeEvaluationPayload>
+        }
+        findFirst: {
+          args: Prisma.ShadowTradeEvaluationFindFirstArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$ShadowTradeEvaluationPayload> | null
+        }
+        findFirstOrThrow: {
+          args: Prisma.ShadowTradeEvaluationFindFirstOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$ShadowTradeEvaluationPayload>
+        }
+        findMany: {
+          args: Prisma.ShadowTradeEvaluationFindManyArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$ShadowTradeEvaluationPayload>[]
+        }
+        create: {
+          args: Prisma.ShadowTradeEvaluationCreateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$ShadowTradeEvaluationPayload>
+        }
+        createMany: {
+          args: Prisma.ShadowTradeEvaluationCreateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        createManyAndReturn: {
+          args: Prisma.ShadowTradeEvaluationCreateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$ShadowTradeEvaluationPayload>[]
+        }
+        delete: {
+          args: Prisma.ShadowTradeEvaluationDeleteArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$ShadowTradeEvaluationPayload>
+        }
+        update: {
+          args: Prisma.ShadowTradeEvaluationUpdateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$ShadowTradeEvaluationPayload>
+        }
+        deleteMany: {
+          args: Prisma.ShadowTradeEvaluationDeleteManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateMany: {
+          args: Prisma.ShadowTradeEvaluationUpdateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateManyAndReturn: {
+          args: Prisma.ShadowTradeEvaluationUpdateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$ShadowTradeEvaluationPayload>[]
+        }
+        upsert: {
+          args: Prisma.ShadowTradeEvaluationUpsertArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$ShadowTradeEvaluationPayload>
+        }
+        aggregate: {
+          args: Prisma.ShadowTradeEvaluationAggregateArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.AggregateShadowTradeEvaluation>
+        }
+        groupBy: {
+          args: Prisma.ShadowTradeEvaluationGroupByArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.ShadowTradeEvaluationGroupByOutputType>[]
+        }
+        count: {
+          args: Prisma.ShadowTradeEvaluationCountArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.ShadowTradeEvaluationCountAggregateOutputType> | number
+        }
+      }
+    }
   }
 } & {
   other: {
@@ -631,6 +1231,207 @@ export const ThesisRecordScalarFieldEnum = {
 export type ThesisRecordScalarFieldEnum = (typeof ThesisRecordScalarFieldEnum)[keyof typeof ThesisRecordScalarFieldEnum]
 
 
+export const TradeIntelligenceRecordScalarFieldEnum = {
+  id: 'id',
+  tradeId: 'tradeId',
+  thesisId: 'thesisId',
+  traceId: 'traceId',
+  symbol: 'symbol',
+  assetClass: 'assetClass',
+  origin: 'origin',
+  status: 'status',
+  strategyId: 'strategyId',
+  strategyVersion: 'strategyVersion',
+  setupType: 'setupType',
+  direction: 'direction',
+  tradingStyle: 'tradingStyle',
+  timeframe: 'timeframe',
+  marketRegime: 'marketRegime',
+  aiProvider: 'aiProvider',
+  aiModel: 'aiModel',
+  aiConfidence: 'aiConfidence',
+  entryPrice: 'entryPrice',
+  stopLoss: 'stopLoss',
+  takeProfit: 'takeProfit',
+  calculatedRiskReward: 'calculatedRiskReward',
+  positionSize: 'positionSize',
+  simulatedCapitalAtEntry: 'simulatedCapitalAtEntry',
+  plannedDollarRisk: 'plannedDollarRisk',
+  optimizationScore: 'optimizationScore',
+  optimizationPolicyVersion: 'optimizationPolicyVersion',
+  decisionTimestamp: 'decisionTimestamp',
+  marketDataTimestamp: 'marketDataTimestamp',
+  marketDataSource: 'marketDataSource',
+  entrySnapshotJson: 'entrySnapshotJson',
+  exitPrice: 'exitPrice',
+  exitTimestamp: 'exitTimestamp',
+  exitReason: 'exitReason',
+  realizedPnl: 'realizedPnl',
+  realizedReturnPct: 'realizedReturnPct',
+  realizedRMultiple: 'realizedRMultiple',
+  estimatedFees: 'estimatedFees',
+  estimatedSlippage: 'estimatedSlippage',
+  mfe: 'mfe',
+  mae: 'mae',
+  mfePct: 'mfePct',
+  maePct: 'maePct',
+  holdingDurationMs: 'holdingDurationMs',
+  outcome: 'outcome',
+  isAutonomous: 'isAutonomous',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt'
+} as const
+
+export type TradeIntelligenceRecordScalarFieldEnum = (typeof TradeIntelligenceRecordScalarFieldEnum)[keyof typeof TradeIntelligenceRecordScalarFieldEnum]
+
+
+export const AutonomousAccountConfigScalarFieldEnum = {
+  id: 'id',
+  startingCapital: 'startingCapital',
+  maxDailyLoss: 'maxDailyLoss',
+  maxCumulativeLoss: 'maxCumulativeLoss',
+  autonomousEnabled: 'autonomousEnabled',
+  mode: 'mode',
+  emergencyStop: 'emergencyStop',
+  requiresReArm: 'requiresReArm',
+  revision: 'revision',
+  riskLimitsJson: 'riskLimitsJson',
+  circuitBreakerJson: 'circuitBreakerJson',
+  lastReconciledAt: 'lastReconciledAt',
+  updatedAt: 'updatedAt'
+} as const
+
+export type AutonomousAccountConfigScalarFieldEnum = (typeof AutonomousAccountConfigScalarFieldEnum)[keyof typeof AutonomousAccountConfigScalarFieldEnum]
+
+
+export const StrategyProfileScalarFieldEnum = {
+  strategyId: 'strategyId',
+  strategyVersion: 'strategyVersion',
+  state: 'state',
+  score: 'score',
+  allocationMultiplier: 'allocationMultiplier',
+  sampleSize: 'sampleSize',
+  consecutiveStateCycles: 'consecutiveStateCycles',
+  pendingTargetState: 'pendingTargetState',
+  scoreBreakdownJson: 'scoreBreakdownJson',
+  metricsJson: 'metricsJson',
+  regimeScoresJson: 'regimeScoresJson',
+  recoveryStatsJson: 'recoveryStatsJson',
+  degradationReason: 'degradationReason',
+  suspendedAt: 'suspendedAt',
+  lastEvaluatedAt: 'lastEvaluatedAt',
+  updatedAt: 'updatedAt'
+} as const
+
+export type StrategyProfileScalarFieldEnum = (typeof StrategyProfileScalarFieldEnum)[keyof typeof StrategyProfileScalarFieldEnum]
+
+
+export const OptimizationActivityEventScalarFieldEnum = {
+  id: 'id',
+  eventType: 'eventType',
+  severity: 'severity',
+  symbol: 'symbol',
+  strategyId: 'strategyId',
+  title: 'title',
+  detail: 'detail',
+  metadataJson: 'metadataJson',
+  createdAt: 'createdAt'
+} as const
+
+export type OptimizationActivityEventScalarFieldEnum = (typeof OptimizationActivityEventScalarFieldEnum)[keyof typeof OptimizationActivityEventScalarFieldEnum]
+
+
+export const AutonomousDecisionAuditScalarFieldEnum = {
+  id: 'id',
+  requestId: 'requestId',
+  cycleId: 'cycleId',
+  tradeId: 'tradeId',
+  symbol: 'symbol',
+  assetClass: 'assetClass',
+  strategyId: 'strategyId',
+  strategyVersion: 'strategyVersion',
+  marketRegime: 'marketRegime',
+  dataFreshnessMs: 'dataFreshnessMs',
+  strategyScore: 'strategyScore',
+  gatekeeperResult: 'gatekeeperResult',
+  decisionOutcome: 'decisionOutcome',
+  explanation: 'explanation',
+  executionResult: 'executionResult',
+  failureReason: 'failureReason',
+  riskBudgetBeforeJson: 'riskBudgetBeforeJson',
+  riskBudgetAfterJson: 'riskBudgetAfterJson',
+  detailsJson: 'detailsJson',
+  createdAt: 'createdAt'
+} as const
+
+export type AutonomousDecisionAuditScalarFieldEnum = (typeof AutonomousDecisionAuditScalarFieldEnum)[keyof typeof AutonomousDecisionAuditScalarFieldEnum]
+
+
+export const PortfolioEquitySnapshotScalarFieldEnum = {
+  id: 'id',
+  timestamp: 'timestamp',
+  startingCapital: 'startingCapital',
+  equity: 'equity',
+  availableCapital: 'availableCapital',
+  reservedCapital: 'reservedCapital',
+  reservedRisk: 'reservedRisk',
+  realizedPnl: 'realizedPnl',
+  unrealizedPnl: 'unrealizedPnl',
+  drawdown: 'drawdown',
+  drawdownPct: 'drawdownPct',
+  openPositions: 'openPositions',
+  dailyLossUsed: 'dailyLossUsed',
+  cumulativeLossUsed: 'cumulativeLossUsed'
+} as const
+
+export type PortfolioEquitySnapshotScalarFieldEnum = (typeof PortfolioEquitySnapshotScalarFieldEnum)[keyof typeof PortfolioEquitySnapshotScalarFieldEnum]
+
+
+export const AiUsageLedgerScalarFieldEnum = {
+  dateKey: 'dateKey',
+  requestCount: 'requestCount',
+  successCount: 'successCount',
+  errorCount: 'errorCount',
+  fallbackCount: 'fallbackCount',
+  screenedCount: 'screenedCount',
+  acceptedCount: 'acceptedCount',
+  rejectedCount: 'rejectedCount',
+  lastSuccessAt: 'lastSuccessAt',
+  lastResearchCycleAt: 'lastResearchCycleAt',
+  lastErrorAt: 'lastErrorAt',
+  lastErrorMessage: 'lastErrorMessage',
+  providerErrorsJson: 'providerErrorsJson',
+  updatedAt: 'updatedAt'
+} as const
+
+export type AiUsageLedgerScalarFieldEnum = (typeof AiUsageLedgerScalarFieldEnum)[keyof typeof AiUsageLedgerScalarFieldEnum]
+
+
+export const ShadowTradeEvaluationScalarFieldEnum = {
+  id: 'id',
+  strategyId: 'strategyId',
+  strategyVersion: 'strategyVersion',
+  symbol: 'symbol',
+  assetClass: 'assetClass',
+  direction: 'direction',
+  marketRegime: 'marketRegime',
+  entryPrice: 'entryPrice',
+  stopLoss: 'stopLoss',
+  takeProfit: 'takeProfit',
+  currentPrice: 'currentPrice',
+  exitPrice: 'exitPrice',
+  status: 'status',
+  outcome: 'outcome',
+  realizedRMultiple: 'realizedRMultiple',
+  realizedPnlPct: 'realizedPnlPct',
+  openedAt: 'openedAt',
+  closedAt: 'closedAt',
+  metadataJson: 'metadataJson'
+} as const
+
+export type ShadowTradeEvaluationScalarFieldEnum = (typeof ShadowTradeEvaluationScalarFieldEnum)[keyof typeof ShadowTradeEvaluationScalarFieldEnum]
+
+
 export const SortOrder = {
   asc: 'asc',
   desc: 'desc'
@@ -686,6 +1487,27 @@ export type DateTimeFieldRefInput<$PrismaModel> = FieldRefInputType<$PrismaModel
  * Reference to a field of type 'DateTime[]'
  */
 export type ListDateTimeFieldRefInput<$PrismaModel> = FieldRefInputType<$PrismaModel, 'DateTime[]'>
+    
+
+
+/**
+ * Reference to a field of type 'Float'
+ */
+export type FloatFieldRefInput<$PrismaModel> = FieldRefInputType<$PrismaModel, 'Float'>
+    
+
+
+/**
+ * Reference to a field of type 'Float[]'
+ */
+export type ListFloatFieldRefInput<$PrismaModel> = FieldRefInputType<$PrismaModel, 'Float[]'>
+    
+
+
+/**
+ * Reference to a field of type 'Boolean'
+ */
+export type BooleanFieldRefInput<$PrismaModel> = FieldRefInputType<$PrismaModel, 'Boolean'>
     
 
 
@@ -855,6 +1677,14 @@ export type PrismaClientOptions = PrismaClientOptionsWithAccelerateUrl | PrismaC
 export type GlobalOmitConfig = {
   tradeLifecycleEntry?: Prisma.TradeLifecycleEntryOmit
   thesisRecord?: Prisma.ThesisRecordOmit
+  tradeIntelligenceRecord?: Prisma.TradeIntelligenceRecordOmit
+  autonomousAccountConfig?: Prisma.AutonomousAccountConfigOmit
+  strategyProfile?: Prisma.StrategyProfileOmit
+  optimizationActivityEvent?: Prisma.OptimizationActivityEventOmit
+  autonomousDecisionAudit?: Prisma.AutonomousDecisionAuditOmit
+  portfolioEquitySnapshot?: Prisma.PortfolioEquitySnapshotOmit
+  aiUsageLedger?: Prisma.AiUsageLedgerOmit
+  shadowTradeEvaluation?: Prisma.ShadowTradeEvaluationOmit
 }
 
 /* Types for Logging */

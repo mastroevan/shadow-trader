@@ -8,7 +8,7 @@ import { ModelCompareModal } from '../app/components/ModelCompareModal';
 import { PendingConfirmationModal } from '../app/components/PendingConfirmationModal';
 import { WatchlistThesisModal } from '../app/components/WatchlistThesisModal';
 
-const entry = { id: 'test', symbol: 'TEST', direction: 'BULLISH', watchConditions: [] };
+const entry = { id: 'test', gateStatus: 'APPROVED', symbol: 'TEST', direction: 'BULLISH', watchConditions: [] };
 const preview = { symbol: 'TEST', maxQuantity: 2, entryPrice: 10, stopLoss: 9,
   takeProfit: 12, broker: 'ALPACA', side: 'BUY', executionMode: 'PAPER' };
 const dialogs = [
